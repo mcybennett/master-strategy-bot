@@ -2,30 +2,34 @@
 
 The bot trades the Master Strategy every weekday on an Alpaca **paper** account. It runs on GitHub Actions, so no computer needs to be on.
 
-## What it does each day (Pacific time)
+## What it does each day (Pacific time) — Master Strategy v5 (XSP)
+
+v5 trades **XSP** options (mini-SPX, 1/10 the size of SPX). They are cash-settled, so Alpaca never sells them out before the close the way it does near-the-money SPY options. Signals still come from SPY's 5-minute chart.
 
 | Time | Action |
 |---|---|
-| 6:00–6:30 AM | Marks the premarket range (high and low of the 5-minute bars) |
-| 6:35–8:00 AM | On the first 5-minute close above the high or below the low, buys a call 3 strikes below the price (or a put 3 strikes above). Size: 5% of the start-of-day balance |
-| Every 5 minutes | Sells the ORB option if SPY closes back past the middle of the range, or the option is down 30% |
-| 11:00 AM | Sells an at-the-money iron butterfly with $5 wings (10%) and an at-the-money $5 call spread (15%) |
-| Every 5 minutes | Closes either spread if its loss reaches 50% of its maximum loss |
-| 12:50 PM | Sells the ORB option if it is still open |
-| 1:00 PM | Butterfly and call spread expire. The bot records their result from SPY's close |
+| 6:00–6:30 AM | Marks the premarket range (high and low of SPY's 5-minute bars) |
+| 6:35–8:00 AM | On the first 5-minute close above the high or below the low, buys an XSP call $5 in the money (or a put $5 in the money). Size: 20% of the start-of-day balance in premium |
+| Every 5 minutes | Sells the ORB option if SPY closes back past the middle of the range |
+| 10:05 AM | Sells an at-the-money XSP iron butterfly with $5 wings (5% risk), held to settlement |
+| 11:00 AM | Sells an at-the-money XSP $5 call spread (5% risk), held to settlement |
+| 12:45 PM | Sells the ORB option if it is still open |
+| 1:00 PM | The spreads cash-settle at the official close. The bot records an estimate from SPY's close; Alpaca books the exact cash the next morning |
 
-Sizing is the start-of-day balance × the risk share ÷ the trade's maximum loss, rounded down to whole contracts, with at most 200 contracts. Orders are limit orders at the mid price. If an order doesn't fill, the bot moves the price 1 cent at a time, up to 3 cents, then gives up. Exits fall back to a market order.
+Sizing is the start-of-day balance × the share ÷ the trade's maximum loss, rounded down to whole contracts, with at most 100 contracts. Orders are limit orders at the mid price, stepped up to 3 ticks, then given up (exits fall back to a market order). XSP prices of $3 and up trade in 5-cent steps.
+
+The ORB needs real-time data from 6:30 AM. On Alpaca's free plan the premarket range is only known at 6:45 AM, so many ORB trades are skipped or late. With the Algo Trader Plus plan, set the repository variable `DATA_FEED` to `sip`.
 
 ## Files it writes (in `logs/`, saved to this repository after every run)
 
 - `trades.csv`: one row per finished trade, in the same columns as the P/L dashboard (date, symbol, side, qty, entry_price, exit_price, pnl).
-- `fills.csv`: every order, with the mid price when it was sent and the fill. This is the number that decides whether the strategy works live. The backtest assumed about 3 cents per leg.
+- `fills.csv`: every order, with the mid price when it was sent and the fill. This is the number that decides whether the strategy works live. The v5 backtest assumed 2 cents per leg (3 cents still reached $595k).
 - `bot-YYYY-MM-DD.log`: everything the bot saw and did.
 
 ## One-time setup
 
 1. **Alpaca paper keys.** Log in at alpaca.markets, switch to your **Paper** account (top left), and reset its balance to **$10,000**. Then open **API Keys** on the paper dashboard and generate a key. You'll get a Key ID and a Secret Key. Keep them private and never paste them in chat.
-2. **Options level.** In the paper account's settings, check that options trading is on at **Level 3** (needed for spreads).
+2. **Options level.** In the paper account's settings, check that options trading is on at **Level 3** (needed for spreads). Index options (XSP) must be enabled too.
 3. **GitHub repository.** This folder becomes a private GitHub repository. Claude can create it for you once GitHub is connected.
 4. **Add the keys to GitHub.** In the repository: **Settings → Secrets and variables → Actions → New repository secret**. Add two secrets:
    - `APCA_API_KEY_ID` = your paper Key ID

@@ -1,25 +1,24 @@
 #!/usr/bin/env python3
 """
-Master Strategy bot: three SPY 0DTE trades a day, on Alpaca (paper by default).
+Master Strategy v5 bot: three XSP 0DTE trades a day, on Alpaca (paper by default).
 
-  1. ORB: range = high/low of the 5-min bars starting 6:00-6:25 AM PT (9:00-9:25 ET).
+XSP (mini-SPX, 1/10 of SPX) options are cash-settled, so Alpaca never sells them out
+before the close the way it does near-the-money SPY options. Signals still come from
+SPY 5-minute bars; XSP prices = SPY x ratio (ratio read from XSP put-call parity).
+
+  1. ORB: range = high/low of the SPY 5-min bars starting 6:00-6:25 AM PT (9:00-9:25 ET).
      First 5-min close above the high (calls) or below the low (puts), from the bars
-     starting 6:30-7:55 AM PT. Buy the strike 3 below floor(price) for calls, 3 above
-     ceil(price) for puts. Risk 5% of start-of-day equity (the premium is the risk).
-     Exit when a 5-min close crosses back past the middle of the range, or the option
-     is down 30% from the fill.
-  2. 11:00 AM PT iron butterfly: sell call ceil(S) and put floor(S), buy call +5 and
-     put -5, where S is the close of the 5-min bar ending 11:00 AM PT. Risk 10%.
-  3. 11:00 AM PT call spread: sell call ceil(S), buy call ceil(S)+5. Risk 15%.
-     2 and 3 exit if the loss reaches 50% of their max loss (5 - credit).
-  Risk per trade = max loss; contracts = floor(start equity x pct / max loss), max 200.
-  The ORB option, if still open, is sold at 12:50 PM PT (3:50 ET). The butterfly and
-  call spread are HELD TO EXPIRATION, exactly as in the backtest: most of their edge
-  comes in the last minutes before the 1:00 PM PT close. At 1:00 PM PT the bot records
-  their result from SPY's closing price. If Alpaca closes them first (its expiration
-  sell-out starts around 12:45 PM PT for near-the-money spreads), the bot records
-  Alpaca's fills instead and flags it. Any SPY shares left over from an assignment are
-  sold at the next morning's open.
+     starting 6:30-7:55 AM PT. Buy the XSP option $5 in the money: strike floor(X)-5
+     for calls, ceil(X)+5 for puts (X = XSP price). Size: 20% of start-of-day equity
+     in premium. Exit when a SPY 5-min close crosses back past the middle of the range,
+     otherwise sell at 12:45 PM PT (3:45 ET).
+  2. 10:05 AM PT iron butterfly: sell XSP call ceil(X) and put floor(X), buy call +5 and
+     put -5 (X at the close of the bar ending 1:05 PM ET). Risk 5%. Held to settlement.
+  3. 11:00 AM PT call spread: sell XSP call ceil(X), buy +5 (bar ending 2:00 PM ET).
+     Risk 5%. Held to settlement.
+  Risk = max loss; contracts = floor(start equity x pct / max loss), max 100.
+  At 1:00 PM PT the bot records the spreads' result from SPY's close x ratio (Alpaca
+  cash-settles them overnight at the official index close).
 
 Run:  python master_bot.py                 # whole day (computer)
       python master_bot.py --phase auto    # GitHub Actions: morning or afternoon by the clock
@@ -37,13 +36,17 @@ from zoneinfo import ZoneInfo
 import requests
 
 ET = ZoneInfo("America/New_York")
-PCT = {"orb": 0.05, "fly": 0.10, "cs": 0.15}
-MAX_QTY = 200
+ROOT = "XSP"
+PCT = {"orb": 0.20, "fly": 0.05, "cs": 0.05}
+MAX_QTY = 100
+ORB_ITM = 5
+FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
+RATIO_FALLBACK = 1.0030   # XSP / SPY if parity quotes are unavailable
 WIDTH = 5
-ORB_OPT_STOP = 0.30
-SPREAD_STOP = 0.50
+ORB_OPT_STOP = None   # v5: no option stop on the ORB
+SPREAD_STOP = None    # v5: spreads held to settlement
 SLIP = 0.02          # backtest slippage per leg (replay only)
-EOD_CLOSE = (15, 50)  # ET, ORB exit
+EOD_CLOSE = (15, 45)  # ET, ORB exit
 SETTLE_T = (16, 0)    # ET, record expiring spreads
 LOGDIR = os.environ.get("BOT_LOG_DIR", "logs")
 
@@ -57,7 +60,7 @@ def at(d, hh, mm):
     return datetime(d.year, d.month, d.day, hh, mm, tzinfo=ET)
 
 def occ(d, cp, k):
-    return f"SPY{d:%y%m%d}{cp}{int(round(k*1000)):08d}"
+    return f"{ROOT}{d:%y%m%d}{cp}{int(round(k*1000)):08d}"
 
 def bar_index(t):
     """index of an RTH bar by its start time (0 = 9:30 ET bar)."""
@@ -95,8 +98,15 @@ class Day:
             if b["c"] < lo: return (k, False, b["c"])
         return ("none",)
 
-def orb_strike(up, S):
-    return (math.floor(S) - 3, "C") if up else (math.ceil(S) + 3, "P")
+def orb_strike(up, X):
+    return (math.floor(X) - ORB_ITM, "C") if up else (math.ceil(X) + ORB_ITM, "P")
+
+def tick(px, up):
+    """XSP options trade in $0.05 steps at $3 and above, $0.01 below."""
+    if px is None: return None
+    if px < 3: return round(px, 2)
+    f = math.ceil if up else math.floor
+    return round(f(round(px / 0.05, 6)) * 0.05, 2)
 
 def spread_legs(kind, S):
     """list of (cp, strike, side) with side -1 = sell, +1 = buy."""
@@ -241,8 +251,32 @@ class Bot:
         self.day = Day(d)
         os.makedirs(LOGDIR, exist_ok=True)
         self.state_file = os.path.join(LOGDIR, f"state-{d}.json")
-        self.st = {"orb": None, "fly": None, "cs": None, "orb_done": False, "spreads_done": False}
+        self.st = {"orb": None, "fly": None, "cs": None, "orb_done": False, "fly_done": False, "cs_done": False,
+                   "ratio": None}
         self.equity = None
+
+    # -- XSP price from SPY: ratio from put-call parity on XSP quotes (call - put + strike)
+    def ratio(self, spy):
+        base = self.st.get("ratio") or RATIO_FALLBACK
+        k0 = round(spy * base)
+        syms = []
+        for k in range(k0 - 2, k0 + 3):
+            syms += [occ(self.d, "C", k), occ(self.d, "P", k)]
+        try:
+            q = self.api.quotes(syms)
+        except Exception as e:
+            log.warning("ratio quotes failed: %s", e); q = {}
+        best = None
+        for k in range(k0 - 2, k0 + 3):
+            c, p = q.get(occ(self.d, "C", k)), q.get(occ(self.d, "P", k))
+            if not c or not p: continue
+            if best is None or abs(c["mid"] - p["mid"]) < best[0]:
+                best = (abs(c["mid"] - p["mid"]), (k + c["mid"] - p["mid"]) / spy)
+        if best and 0.99 < best[1] < 1.02:
+            self.st["ratio"] = best[1]
+        elif not q:
+            log.warning("NO XSP QUOTES from Alpaca's data feed; using ratio %.5f", base)
+        return self.st.get("ratio") or base
 
     # -- persistence: local file plus a rebuild from Alpaca orders (for GitHub Actions)
     def save(self):
@@ -267,7 +301,7 @@ class Bot:
                                           fill=float(o.get("filled_avg_price") or pos[sym]["avg_entry_price"]), open=True,
                                           up=sym[9] == "C")
             elif tag in ("flyin", "csin"):
-                kind = tag[:-2]; self.st["spreads_done"] = True
+                kind = tag[:-2]; self.st[kind + "_done"] = True
                 legs = [(l["symbol"][9], int(l["symbol"][10:]) / 1000, -1 if l["side"] == "sell" else 1)
                         for l in o.get("legs") or []]
                 credit = -float(o.get("filled_avg_price") or 0)
@@ -299,11 +333,12 @@ class Bot:
     # -- ORB
     def orb_entry(self, sig):
         k, up, S = sig
-        K, cp = orb_strike(up, S)
+        X = S * self.ratio(S)
+        K, cp = orb_strike(up, X)
         sym = occ(self.d, cp, K)
         q = self.api.quotes([sym]).get(sym)
         if not q or q["mid"] < 0.05:
-            log.info("ORB: no usable quote for %s, skipping", sym); self.st["orb_done"] = True; return
+            log.info("ORB: no usable quote for %s (XSP ~%.2f), skipping", sym, X); self.st["orb_done"] = True; return
         qty = contracts(self.equity, PCT["orb"], q["mid"] * 100)
         if qty < 1:
             log.info("ORB: account too small for 1 contract at %.2f", q["mid"]); self.st["orb_done"] = True; return
@@ -312,7 +347,8 @@ class Bot:
         def body(px, rem):
             return dict(symbol=sym, qty=str(rem or qty), side="buy", type="limit", time_in_force="day",
                         limit_price=f"{px:.2f}", client_order_id=cid)
-        prices = [q["mid"], q["mid"] + 0.01, q["mid"] + 0.02, q["mid"] + 0.03]
+        step = 0.05 if q["mid"] >= 3 else 0.01
+        prices = [tick(q["mid"] + i * step, True) for i in range(4)]
         filled, avg = self.api.work_order(body, prices)
         self.st["orb_done"] = True
         if filled:
@@ -335,7 +371,8 @@ class Bot:
             else: b.update(type="limit", limit_price=f"{max(px, 0.01):.2f}")
             return b
         m = q["mid"]
-        filled, avg = self.api.work_order(body, [m, m - 0.01, m - 0.03, None] if m > 0 else [None], wait=12)
+        step = 0.05 if m >= 3 else 0.01
+        filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
         if filled:
             o["open"] = False
             self.fill_log("orb " + sym, "sell", filled, m if m > 0 else None, avg)
@@ -354,6 +391,7 @@ class Bot:
         b = self.day.rth.get(last)
         if b and (b["c"] - mid) * sg < 0:
             return self.orb_exit(f"SPY closed {b['c']:.2f} back past range middle {mid:.2f}")
+        if ORB_OPT_STOP is None: return
         q = self.api.quotes([o["symbol"]]).get(o["symbol"])
         if q and q["mid"] <= o["fill"] * (1 - ORB_OPT_STOP):
             return self.orb_exit(f"option mid {q['mid']:.2f} is down 30% from {o['fill']:.2f}")
@@ -370,11 +408,12 @@ class Bot:
         return round(mid, 2), round(nat, 2)
 
     def spread_open(self, kind, S):
-        legs = spread_legs(kind, S)
+        X = S * self.ratio(S)
+        legs = spread_legs(kind, X)
         syms = [occ(self.d, cp, k) for cp, k, s in legs]
         q = self.api.quotes(syms)
         if any(s not in q for s in syms):
-            log.info("%s: missing quotes, skipping", kind); return
+            log.info("%s: missing quotes for %s, skipping", kind, [x for x in syms if x not in q]); return
         credit = round(sum(-s * q[sym]["mid"] for (cp, k, s), sym in zip(legs, syms)), 2)
         if credit - SLIP * len(legs) <= 0.03:
             log.info("%s: credit %.2f too small, skipping", kind, credit); return
@@ -382,7 +421,7 @@ class Bot:
         qty = contracts(self.equity, PCT[kind], maxloss * 100)
         if qty < 1:
             log.info("%s: account too small", kind); return
-        log.info("%s: S=%.2f legs %s credit %.2f max loss %.2f -> %d", kind, S, syms, credit, maxloss, qty)
+        log.info("%s: SPY %.2f XSP %.2f legs %s credit %.2f max loss %.2f -> %d", kind, S, X, syms, credit, maxloss, qty)
         cid = f"ms{self.d:%y%m%d}-{kind}in-{int(time.time())}"
         def body(px, rem):
             return dict(order_class="mleg", qty=str(rem or qty), type="limit", time_in_force="day",
@@ -418,14 +457,14 @@ class Bot:
         if filled:
             sp["open"] = False
             self.fill_log(kind, "close", filled, m, avg)
-            name = (f"SPY ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
-                    else f"SPY {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
+            name = (f"XSP ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
+                    else f"XSP {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
             self.record(name, "sell", filled, sp["credit"], avg, (sp["credit"] - avg) * 100 * filled)
         self.save()
 
     def spread_manage(self, kind):
         sp = self.st[kind]
-        if not sp or not sp.get("open"): return
+        if not sp or not sp.get("open") or SPREAD_STOP is None: return
         mid, nat = self.spread_value(kind)
         if mid is None: return
         maxloss = WIDTH - sp["credit"]
@@ -437,21 +476,22 @@ class Bot:
         if o and o.get("open"): self.orb_exit("end of day")
         self.st["eod_done"] = True; self.save()
 
-    def settle(self, spot):
-        """Record expiring spreads: held to expiration, or closed by Alpaca's sell-out."""
+    def settle(self, spy_close):
+        """Record expiring spreads: cash-settled at the index close (estimated as SPY close x ratio)."""
+        spot = spy_close * (self.st.get("ratio") or RATIO_FALLBACK)
         pos = self.api.positions()
         orders = self.api.orders_today(self.d)
         for kind in ("fly", "cs"):
             sp = self.st[kind]
             if not sp or not sp.get("open"): continue
             syms = [occ(self.d, cp, k) for cp, k, s in sp["legs"]]
-            name = (f"SPY ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
-                    else f"SPY {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
+            name = (f"XSP ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
+                    else f"XSP {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
             if any(s in pos for s in syms) or self.api.dry:
                 intr = sum(-s * (max(spot - k, 0) if cp == "C" else max(k - spot, 0)) for cp, k, s in sp["legs"])
                 cost = intr  # what the position costs to close at expiration, per spread
-                log.info("%s held to expiration: SPY close %.2f, intrinsic cost %.2f", kind, spot, cost)
-                self.record(name + " (expired)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
+                log.info("%s held to settlement: XSP ~%.2f, settlement cost %.2f (Alpaca settles at the official close)", kind, spot, cost)
+                self.record(name + " (settled)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
             else:
                 # closed by Alpaca: add up today's fills on these symbols that the bot did not send
                 cash = 0.0
@@ -533,80 +573,70 @@ class Bot:
         elif not self.st["orb_done"] and last > 17:
             self.st["orb_done"] = True; self.save()
         self.orb_manage()
-        if not self.st["spreads_done"] and 53 <= last <= 54 and 53 in self.day.rth:
-            S = self.day.rth[53]["c"]
-            self.spread_open("fly", S); self.spread_open("cs", S)
-            self.st["spreads_done"] = True; self.save()
-        elif not self.st["spreads_done"] and last > 54:
-            self.st["spreads_done"] = True; self.save()
-        for kind in ("fly", "cs"):
-            if 53 < last <= 76: self.spread_manage(kind)
+        for kind, kb in (("fly", FLY_K), ("cs", CS_K)):
+            if not self.st.get(kind + "_done") and kb <= last <= kb + 1 and kb in self.day.rth:
+                self.spread_open(kind, self.day.rth[kb]["c"])
+                self.st[kind + "_done"] = True; self.save()
+            elif not self.st.get(kind + "_done") and last > kb + 1:
+                log.info("%s: entry bar missed, skipping", kind)
+                self.st[kind + "_done"] = True; self.save()
+            if kb < last <= 76: self.spread_manage(kind)
+        if 70 <= last <= 76:
+            self.ratio(b["c"])   # keep the ratio fresh for the settlement estimate
 
 # ---------------------------------------------------------------- replay (historical prices, no orders)
-def replay(d, settle_mode=True):
-    """Runs the same signals on a past day with historical 5-min bars and option trade prices.
-    Fills use last trade +/- 0.02 per leg like the backtest. Returns per-contract P/L per trade."""
-    api = Alpaca()
-    feed = os.environ.get("DATA_FEED", "sip")
+def replay(d, api=None):
+    """Runs the v5 signals on a past day with historical SPY 5-min bars and XSP option trade
+    prices. Fills use last trade +/- SLIP per leg. Returns per-contract P/L per trade."""
+    api = api or Alpaca()
     start = at(d, 9, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
     end = at(d, 16, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    js = api.get("/v2/stocks/SPY/bars", base=api.data, timeframe="5Min", start=start, end=end, feed=feed, adjustment="raw", limit=1000)
+    js = api.get("/v2/stocks/SPY/bars", base=api.data, timeframe="5Min", start=start, end=end, feed="sip", adjustment="raw", limit=1000)
     bars = [dict(t=datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET), o=b["o"], h=b["h"], l=b["l"], c=b["c"]) for b in js["bars"]]
     day = Day(d); day.load(bars)
     C = {k: b["c"] for k, b in day.rth.items()}
-    settle = C[max(C)]
     cache = {}
     def opt_bars(sym):
         if sym not in cache:
             j = api.get("/v1beta1/options/bars", base=api.data, symbols=sym, timeframe="5Min", start=start, end=end, limit=1000)
             cache[sym] = [(datetime.fromisoformat(x["t"].replace("Z", "+00:00")).astimezone(ET), x["c"]) for x in (j.get("bars") or {}).get(sym, [])]
         return cache[sym]
-    def px(sym, k):  # last trade at or before end of bar k (bar start <= end-5m), at most 30 min old
-        tend = at(d, 9, 30) + timedelta(minutes=5 * (k + 1))
-        s = [(t, c) for t, c in opt_bars(sym) if t <= tend - timedelta(minutes=5)]
-        if not s or (tend - s[-1][0]).total_seconds() > 1800: return None
+    def px(sym, k, fresh=25):  # close of the option bar starting at or before bar k's start
+        t0 = at(d, 9, 30) + timedelta(minutes=5 * k)
+        s = [(t, c) for t, c in opt_bars(sym) if t <= t0]
+        if not s or (t0 - s[-1][0]).total_seconds() > fresh * 60: return None
         return s[-1][1]
+    def ratio(k):
+        spy = C[k]; k0 = round(spy * RATIO_FALLBACK); best = None
+        for K in range(k0 - 2, k0 + 3):
+            c, p = px(occ(d, "C", K), k), px(occ(d, "P", K), k)
+            if c is None or p is None: continue
+            if best is None or abs(c - p) < best[0]: best = (abs(c - p), (K + c - p) / spy)
+        return best[1] if best and 0.99 < best[1] < 1.02 else RATIO_FALLBACK
+    R = ratio(FLY_K); settle = C[max(C)] * R
     out = []
     sig = day.orb_signal()
     if sig and sig != ("none",):
-        k, up, S = sig; K, cp = orb_strike(up, S); sym = occ(d, cp, K)
-        a = px(sym, k)
-        if a is not None and a >= 0.05:
+        k, up, S = sig; K, cp = orb_strike(up, S * R); sym = occ(d, cp, K)
+        a = px(sym, k, fresh=0)
+        if a is not None and a >= 0.5:
             e = a + SLIP; hi, lo = day.range(); mid = (hi + lo) / 2; sg = 1 if up else -1
-            ex = None; why = "close"
-            for kk in range(k + 1, 77):
+            ex = None; why = "3:45 ET"
+            for kk in range(k + 1, 75):
                 if (C[kk] - mid) * sg < 0: why = "mid"; b = px(sym, kk); ex = None if b is None else b - SLIP; break
-                b = px(sym, kk)
-                if b is not None and b - SLIP <= e * (1 - ORB_OPT_STOP): why = "-30%"; ex = b - SLIP; break
             else:
-                ex = max(settle - K, 0) if up else max(K - settle, 0)
-            if ex is not None:
-                out.append(dict(leg="orb", sym=sym, entry=round(e, 2), exit=round(ex, 2), why=why, pnl=round((ex - e) * 100, 2), maxrisk=round(e * 100, 2)))
-    S = C[53]
-    for kind in ("fly", "cs"):
-        legs = spread_legs(kind, S); syms = [occ(d, cp, k) for cp, k, s in legs]
-        pr = [px(s, 53) for s in syms]
+                b = px(sym, 74); ex = None if b is None else b - SLIP
+            if ex is None: ex = max(settle - K, 0) if up else max(K - settle, 0); why += " (no price, settled)"
+            out.append(dict(leg="orb", sym=sym, entry=round(e, 2), exit=round(ex, 2), why=why, pnl=round((ex - e) * 100, 2), maxrisk=round(e * 100, 2)))
+    for kind, kb in (("fly", FLY_K), ("cs", CS_K)):
+        X = C[kb] * R
+        legs = spread_legs(kind, X); syms = [occ(d, cp, k) for cp, k, s in legs]
+        pr = [px(s, kb) for s in syms]
         if None in pr: continue
         cr = sum(-s * p for (cp, k, s), p in zip(legs, pr)) - len(legs) * SLIP
         if cr <= 0.03: continue
-        maxloss = WIDTH - cr; pnl = None; why = "expiry"
-        for kk in range(54, 77):
-            v = [px(s, kk) for s in syms]
-            if None in v: continue
-            val = sum(-s * p for (cp, k, s), p in zip(legs, v)) + len(legs) * SLIP
-            if cr - val <= -SPREAD_STOP * maxloss: pnl = (cr - val) * 100; why = "stop"; break
-        if pnl is None:
-            if settle_mode:
-                pnl = (cr - sum(-s * (max(settle - k, 0) if cp == "C" else max(k - settle, 0)) for cp, k, s in legs)) * 100
-            else:  # live rule: close at 15:40 unless call spread short strike > 0.5% OTM
-                kk = 69
-                v = [px(s, kk) for s in syms]
-                far = kind == "cs" and legs[0][1] > C[kk] * 1.005
-                if far or None in v:
-                    pnl = (cr - sum(-s * (max(settle - k, 0) if cp == "C" else max(k - settle, 0)) for cp, k, s in legs)) * 100; why = "expire"
-                else:
-                    pnl = (cr - (sum(-s * p for (cp, k, s), p in zip(legs, v)) + len(legs) * SLIP)) * 100; why = "15:40"
-        out.append(dict(leg=kind, sym=",".join(syms), entry=round(cr, 2), why=why, pnl=round(pnl, 2), maxrisk=round(maxloss * 100, 2)))
+        pnl = (cr - sum(-s * (max(settle - k, 0) if cp == "C" else max(k - settle, 0)) for cp, k, s in legs)) * 100
+        out.append(dict(leg=kind, sym=",".join(syms), entry=round(cr, 2), why="settled", pnl=round(pnl, 2), maxrisk=round((WIDTH - cr) * 100, 2)))
     return out
 
 # ---------------------------------------------------------------- main
@@ -614,7 +644,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--phase", default="all", choices=["all", "morning", "afternoon", "auto"])
     ap.add_argument("--replay")
-    ap.add_argument("--live-exits", action="store_true", help="replay with the 15:40 close rule")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     os.makedirs(LOGDIR, exist_ok=True)
@@ -623,7 +652,7 @@ def main():
                                   logging.FileHandler(os.path.join(LOGDIR, f"bot-{et_now():%Y-%m-%d}.log"))])
     logging.Formatter.converter = lambda *x: et_now().timetuple()
     if a.replay:
-        for r in replay(date.fromisoformat(a.replay), settle_mode=not a.live_exits): print(r)
+        for r in replay(date.fromisoformat(a.replay)): print(r)
         return
     api = Alpaca(dry=a.dry_run)
     d = et_now().date()
