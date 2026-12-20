@@ -38,6 +38,7 @@ Run:  python master_bot.py                 # whole day (computer)
 Env:  APCA_API_KEY_ID, APCA_API_SECRET_KEY  (paper keys)
       ALPACA_LIVE=1 to trade a live account (default paper)
       DATA_FEED=iex|sip (default iex; sip needs Alpaca's paid data plan)
+                        sip also switches option quotes to the real OPRA feed
 """
 import os, sys, math, json, time, argparse, logging, csv
 from datetime import datetime, date, timedelta, timezone
@@ -224,7 +225,7 @@ class Alpaca:
 
     def quotes(self, symbols):
         js = self.get("/v1beta1/options/quotes/latest", base=self.data,
-                      symbols=",".join(symbols), feed="indicative")
+                      symbols=",".join(symbols), feed="opra" if self.feed == "sip" else "indicative")
         q = {}
         for s, v in (js.get("quotes") or {}).items():
             bp, ap = v.get("bp") or 0, v.get("ap") or 0
