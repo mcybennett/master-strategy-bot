@@ -1,0 +1,44 @@
+name: Master Strategy bot (paper)
+
+on:
+  schedule:
+    # Weekdays. Two times each so the bot starts on time in both summer and winter;
+    # an extra run finds its part of the day already done and exits.
+    - cron: "35 12 * * 1-5"   # morning part (7:35 / 8:35 AM ET)
+    - cron: "35 13 * * 1-5"
+    - cron: "32 16 * * 1-5"   # afternoon part (11:32 AM / 12:32 PM ET)
+    - cron: "32 17 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: master-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Run the bot
+        env:
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          DATA_FEED: ${{ vars.DATA_FEED || 'iex' }}
+        run: python master_bot.py --phase auto
+      - name: Save the logs to the repository
+        if: always()
+        run: |
+          git config user.name "master-bot"
+          git config user.email "master-bot@users.noreply.github.com"
+          git add logs || true
+          git commit -m "Bot logs $(date -u +%F)" || exit 0
+          git pull --rebase || true
+          git push

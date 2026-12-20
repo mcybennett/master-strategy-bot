@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""
+Master Strategy bot: three SPY 0DTE trades a day, on Alpaca (paper by default).
+
+  1. ORB: range = high/low of the 5-min bars starting 6:00-6:25 AM PT (9:00-9:25 ET).
+     First 5-min close above the high (calls) or below the low (puts), from the bars
+     starting 6:30-7:55 AM PT. Buy the strike 3 below floor(price) for calls, 3 above
+     ceil(price) for puts. Risk 5% of start-of-day equity (the premium is the risk).
+     Exit when a 5-min close crosses back past the middle of the range, or the option
+     is down 30% from the fill.
+  2. 11:00 AM PT iron butterfly: sell call ceil(S) and put floor(S), buy call +5 and
+     put -5, where S is the close of the 5-min bar ending 11:00 AM PT. Risk 10%.
+  3. 11:00 AM PT call spread: sell call ceil(S), buy call ceil(S)+5. Risk 15%.
+     2 and 3 exit if the loss reaches 50% of their max loss (5 - credit).
+  Risk per trade = max loss; contracts = floor(start equity x pct / max loss), max 200.
+  The ORB option, if still open, is sold at 12:50 PM PT (3:50 ET). The butterfly and
+  call spread are HELD TO EXPIRATION, exactly as in the backtest: most of their edge
+  comes in the last minutes before the 1:00 PM PT close. At 1:00 PM PT the bot records
+  their result from SPY's closing price. If Alpaca closes them first (its expiration
+  sell-out starts around 12:45 PM PT for near-the-money spreads), the bot records
+  Alpaca's fills instead and flags it. Any SPY shares left over from an assignment are
+  sold at the next morning's open.
+
+Run:  python master_bot.py                 # whole day (computer)
+      python master_bot.py --phase auto    # GitHub Actions: morning or afternoon by the clock
+      python master_bot.py --phase morning # 5:50 AM - 9:30 AM PT  (GitHub Actions job 1)
+      python master_bot.py --phase afternoon # 9:30 AM - 12:50 PM PT (job 2)
+      python master_bot.py --replay 2026-12-18   # replay a past day on historical prices, no orders
+      python master_bot.py --dry-run           # live data, logs what it would do, sends no orders
+Env:  APCA_API_KEY_ID, APCA_API_SECRET_KEY  (paper keys)
+      ALPACA_LIVE=1 to trade a live account (default paper)
+      DATA_FEED=iex|sip (default iex; sip needs Alpaca's paid data plan)
+"""
+import os, sys, math, json, time, argparse, logging, csv
+from datetime import datetime, date, timedelta, timezone
+from zoneinfo import ZoneInfo
+import requests
+
+ET = ZoneInfo("America/New_York")
+PCT = {"orb": 0.05, "fly": 0.10, "cs": 0.15}
+MAX_QTY = 200
+WIDTH = 5
+ORB_OPT_STOP = 0.30
+SPREAD_STOP = 0.50
+SLIP = 0.02          # backtest slippage per leg (replay only)
+EOD_CLOSE = (15, 50)  # ET, ORB exit
+SETTLE_T = (16, 0)    # ET, record expiring spreads
+LOGDIR = os.environ.get("BOT_LOG_DIR", "logs")
+
+log = logging.getLogger("bot")
+
+# ---------------------------------------------------------------- helpers
+def et_now():
+    return datetime.now(ET)
+
+def at(d, hh, mm):
+    return datetime(d.year, d.month, d.day, hh, mm, tzinfo=ET)
+
+def occ(d, cp, k):
+    return f"SPY{d:%y%m%d}{cp}{int(round(k*1000)):08d}"
+
+def bar_index(t):
+    """index of an RTH bar by its start time (0 = 9:30 ET bar)."""
+    return ((t.hour*60 + t.minute) - 570) // 5
+
+# ---------------------------------------------------------------- strategy (pure; shared by live and replay)
+class Day:
+    """Holds today's bars and works out the signals exactly as the backtest does."""
+    def __init__(self, d):
+        self.d = d
+        self.pre = []   # bars starting 9:00-9:25 ET
+        self.rth = {}   # index -> bar (dict t,o,h,l,c)
+        self.range_ready = True
+
+    def load(self, bars):
+        self.pre = [b for b in bars if 540 <= b["t"].hour*60+b["t"].minute < 570]
+        self.rth = {bar_index(b["t"]): b for b in bars if 570 <= b["t"].hour*60+b["t"].minute < 960}
+
+    def range(self):
+        if not self.pre or not self.range_ready: return None
+        return max(b["h"] for b in self.pre), min(b["l"] for b in self.pre)
+
+    def orb_signal(self):
+        """(k, up, S) for the first close outside the range in bars 0..17, or None."""
+        r = self.range()
+        if not r: return None
+        hi, lo = r
+        last = max(self.rth) if self.rth else -1
+        for k in range(18):
+            b = self.rth.get(k)
+            if b is None:
+                if k < last: continue      # no trades in that 5 minutes (thin feed): skip it
+                return None                # not complete yet
+            if b["c"] > hi: return (k, True, b["c"])
+            if b["c"] < lo: return (k, False, b["c"])
+        return ("none",)
+
+def orb_strike(up, S):
+    return (math.floor(S) - 3, "C") if up else (math.ceil(S) + 3, "P")
+
+def spread_legs(kind, S):
+    """list of (cp, strike, side) with side -1 = sell, +1 = buy."""
+    c, p = math.ceil(S), math.floor(S)
+    if kind == "fly":
+        legs = [("C", c, -1), ("P", p, -1), ("C", c + WIDTH, 1), ("P", p - WIDTH, 1)]
+    else:
+        legs = [("C", c, -1), ("C", c + WIDTH, 1)]
+    return legs
+
+def contracts(equity, pct, maxloss_per_contract):
+    if maxloss_per_contract <= 0: return 0
+    return min(MAX_QTY, int(equity * pct // maxloss_per_contract))
+
+# ---------------------------------------------------------------- Alpaca
+class Alpaca:
+    def __init__(self, dry=False):
+        self.kid = os.environ.get("APCA_API_KEY_ID", "")
+        self.sec = os.environ.get("APCA_API_SECRET_KEY", "")
+        live = os.environ.get("ALPACA_LIVE") == "1"
+        self.base = "https://api.alpaca.markets" if live else "https://paper-api.alpaca.markets"
+        self.data = "https://data.alpaca.markets"
+        self.feed = os.environ.get("DATA_FEED", "iex")
+        self.dry = dry
+        self.s = requests.Session()
+        h = {"APCA-API-SECRET-KEY": self.sec}
+        if self.kid: h["APCA-API-KEY-ID"] = self.kid
+        self.s.headers.update(h)
+
+    def _req(self, method, url, **kw):
+        for i in range(4):
+            try:
+                r = self.s.request(method, url, timeout=20, **kw)
+                if r.status_code == 429 or r.status_code >= 500:
+                    time.sleep(2 + 2*i); continue
+                return r
+            except requests.RequestException as e:
+                log.warning("network error %s, retrying", e); time.sleep(2 + 2*i)
+        raise RuntimeError(f"{method} {url} failed")
+
+    def get(self, path, base=None, **params):
+        r = self._req("GET", (base or self.base) + path, params=params)
+        if r.status_code >= 400: raise RuntimeError(f"GET {path}: {r.status_code} {r.text[:300]}")
+        return r.json()
+
+    # account / clock
+    def account(self): return self.get("/v2/account")
+    def clock(self): return self.get("/v2/clock")
+    def is_trading_day(self, d):
+        cal = self.get("/v2/calendar", start=d.isoformat(), end=d.isoformat())
+        return bool(cal) and cal[0]["date"] == d.isoformat()
+
+    # data
+    def _bars(self, d, feed, end=None):
+        start = at(d, 9, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        p = dict(timeframe="5Min", start=start, feed=feed, adjustment="raw", limit=1000)
+        if end: p["end"] = end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        js = self.get("/v2/stocks/SPY/bars", base=self.data, **p)
+        return {datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET):
+                dict(o=b["o"], h=b["h"], l=b["l"], c=b["c"]) for b in js.get("bars") or []}
+
+    def bars_today(self, d):
+        """Completed 5-min SPY bars from 9:00 ET. With the paid data plan (DATA_FEED=sip) these
+        are the same consolidated bars the backtest used. On the free plan the consolidated
+        feed is held back 15 minutes, so bars older than that come from it and newer ones
+        from IEX (IEX has almost no premarket trades, so the premarket range is only known
+        from 9:45 ET on the free plan)."""
+        now = et_now()
+        if self.feed == "sip":
+            m = self._bars(d, "sip")
+        else:
+            m = {}
+            if now - timedelta(minutes=16) > at(d, 9, 0):
+                m.update(self._bars(d, "sip", end=now - timedelta(minutes=16)))
+            sip_last = max(m) if m else None
+            for t, b in self._bars(d, "iex").items():
+                if sip_last is None or t > sip_last: m[t] = b
+            self.sip_until = (sip_last + timedelta(minutes=5)) if sip_last else at(d, 9, 0)
+        out = [dict(t=t, **b) for t, b in sorted(m.items()) if t + timedelta(minutes=5) <= now]
+        return out
+
+    def quotes(self, symbols):
+        js = self.get("/v1beta1/options/quotes/latest", base=self.data,
+                      symbols=",".join(symbols), feed="indicative")
+        q = {}
+        for s, v in (js.get("quotes") or {}).items():
+            bp, ap = v.get("bp") or 0, v.get("ap") or 0
+            if ap > 0 and bp >= 0:
+                q[s] = dict(bid=bp, ask=ap, mid=round((bp + ap) / 2, 2))
+        return q
+
+    # orders
+    def submit(self, body):
+        if self.dry:
+            log.info("DRY RUN order: %s", json.dumps(body)); return {"id": "dry", "status": "filled", "dry": True}
+        r = self._req("POST", self.base + "/v2/orders", json=body)
+        if r.status_code >= 400:
+            log.error("order rejected %s: %s", r.status_code, r.text[:400]); return None
+        return r.json()
+
+    def order(self, oid): return self.get(f"/v2/orders/{oid}")
+    def cancel(self, oid):
+        if self.dry: return
+        self._req("DELETE", self.base + f"/v2/orders/{oid}")
+    def orders_today(self, d):
+        after = at(d, 0, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        return self.get("/v2/orders", status="all", after=after, limit=500, nested="true", direction="asc")
+    def positions(self):
+        return {p["symbol"]: p for p in self.get("/v2/positions")}
+
+    def work_order(self, make_body, prices, wait=20):
+        """Try each limit price in turn (wait seconds each). Returns (filled_qty, avg_price)."""
+        filled, cost = 0, 0.0
+        target = None
+        for i, px in enumerate(prices):
+            body = make_body(px, None if target is None else target - filled)
+            body["client_order_id"] = body["client_order_id"][:40] + f"-{i}"
+            if target is None: target = int(body["qty"])
+            if self.dry:
+                log.info("DRY RUN order: %s", json.dumps(body))
+                return target, (px if px is not None else 0.0)
+            o = self.submit(body)
+            if not o: return filled, (cost / filled if filled else None)
+            oid = o["id"]
+            t_end = time.time() + wait
+            while time.time() < t_end:
+                time.sleep(2)
+                o = self.order(oid)
+                if o["status"] in ("filled", "canceled", "rejected", "expired"): break
+            if o["status"] != "filled":
+                self.cancel(oid); time.sleep(1); o = self.order(oid)
+            q = int(float(o.get("filled_qty") or 0))
+            if q:
+                filled += q; cost += q * float(o.get("filled_avg_price") or px)
+            if filled >= target: break
+        return filled, (cost / filled if filled else None)
+
+# ---------------------------------------------------------------- live bot
+class Bot:
+    def __init__(self, api, d):
+        self.api, self.d = api, d
+        self.day = Day(d)
+        os.makedirs(LOGDIR, exist_ok=True)
+        self.state_file = os.path.join(LOGDIR, f"state-{d}.json")
+        self.st = {"orb": None, "fly": None, "cs": None, "orb_done": False, "spreads_done": False}
+        self.equity = None
+
+    # -- persistence: local file plus a rebuild from Alpaca orders (for GitHub Actions)
+    def save(self):
+        json.dump(self.st, open(self.state_file, "w"), indent=1, default=str)
+
+    def restore(self):
+        if os.path.exists(self.state_file):
+            self.st.update(json.load(open(self.state_file))); log.info("state restored from file")
+            return
+        pos = self.api.positions()
+        for o in self.api.orders_today(self.d):
+            cid = o.get("client_order_id", "")
+            if not cid.startswith(f"ms{self.d:%y%m%d}-"): continue
+            tag = cid.split("-")[1]
+            q = int(float(o.get("filled_qty") or 0))
+            if not q: continue
+            if tag == "orbin":
+                self.st["orb_done"] = True
+                sym = o["symbol"]
+                if sym in pos:
+                    self.st["orb"] = dict(symbol=sym, qty=int(float(pos[sym]["qty"])),
+                                          fill=float(o.get("filled_avg_price") or pos[sym]["avg_entry_price"]), open=True,
+                                          up=sym[9] == "C")
+            elif tag in ("flyin", "csin"):
+                kind = tag[:-2]; self.st["spreads_done"] = True
+                legs = [(l["symbol"][9], int(l["symbol"][10:]) / 1000, -1 if l["side"] == "sell" else 1)
+                        for l in o.get("legs") or []]
+                credit = -float(o.get("filled_avg_price") or 0)
+                still = all(l["symbol"] in pos for l in o.get("legs") or [])
+                self.st[kind] = dict(legs=legs, qty=q, credit=abs(credit), open=still)
+            elif tag in ("orbout",) and self.st["orb"]:
+                self.st["orb"]["open"] = False
+        log.info("state rebuilt from Alpaca orders: %s", self.st)
+
+    # -- trade log in the dashboard's format
+    def record(self, symbol, side, qty, entry, exit_, pnl):
+        fn = os.path.join(LOGDIR, "trades.csv")
+        new = not os.path.exists(fn)
+        with open(fn, "a", newline="") as f:
+            w = csv.writer(f)
+            if new: w.writerow(["date", "symbol", "side", "qty", "entry_price", "exit_price", "pnl"])
+            w.writerow([self.d, symbol, side, qty, round(entry, 2), round(exit_, 2), round(pnl, 2)])
+        log.info("TRADE %s %s x%d entry %.2f exit %.2f P/L $%.2f", symbol, side, qty, entry, exit_, pnl)
+
+    def fill_log(self, trade, action, qty, mid, fill):
+        fn = os.path.join(LOGDIR, "fills.csv")
+        new = not os.path.exists(fn)
+        with open(fn, "a", newline="") as f:
+            w = csv.writer(f)
+            if new: w.writerow(["time_et", "trade", "action", "qty", "mid_at_order", "fill", "worse_than_mid"])
+            worse = None if mid is None or fill is None else round((fill - mid) if action in ("buy", "close") else (mid - fill), 3)
+            w.writerow([et_now().strftime("%Y-%m-%d %H:%M:%S"), trade, action, qty, mid, None if fill is None else round(fill, 3), worse])
+
+    # -- ORB
+    def orb_entry(self, sig):
+        k, up, S = sig
+        K, cp = orb_strike(up, S)
+        sym = occ(self.d, cp, K)
+        q = self.api.quotes([sym]).get(sym)
+        if not q or q["mid"] < 0.05:
+            log.info("ORB: no usable quote for %s, skipping", sym); self.st["orb_done"] = True; return
+        qty = contracts(self.equity, PCT["orb"], q["mid"] * 100)
+        if qty < 1:
+            log.info("ORB: account too small for 1 contract at %.2f", q["mid"]); self.st["orb_done"] = True; return
+        log.info("ORB signal: bar %d close %.2f %s range, buying %d x %s (mid %.2f)", k, S, "above" if up else "below", qty, sym, q["mid"])
+        cid = f"ms{self.d:%y%m%d}-orbin-{int(time.time())}"
+        def body(px, rem):
+            return dict(symbol=sym, qty=str(rem or qty), side="buy", type="limit", time_in_force="day",
+                        limit_price=f"{px:.2f}", client_order_id=cid)
+        prices = [q["mid"], q["mid"] + 0.01, q["mid"] + 0.02, q["mid"] + 0.03]
+        filled, avg = self.api.work_order(body, prices)
+        self.st["orb_done"] = True
+        if filled:
+            self.st["orb"] = dict(symbol=sym, qty=filled, fill=avg, open=True, up=up)
+            self.fill_log("orb " + sym, "buy", filled, q["mid"], avg)
+            log.info("ORB filled %d @ %.2f", filled, avg)
+        else:
+            log.info("ORB: no fill, skipped for today")
+        self.save()
+
+    def orb_exit(self, why):
+        o = self.st["orb"]; sym = o["symbol"]
+        q = self.api.quotes([sym]).get(sym) or dict(bid=0, mid=0)
+        log.info("ORB exit (%s): selling %d x %s, bid %.2f mid %.2f", why, o["qty"], sym, q["bid"], q["mid"])
+        cid = f"ms{self.d:%y%m%d}-orbout-{int(time.time())}"
+        def body(px, rem):
+            b = dict(symbol=sym, qty=str(rem or o["qty"]), side="sell", time_in_force="day",
+                     client_order_id=cid)
+            if px is None: b["type"] = "market"
+            else: b.update(type="limit", limit_price=f"{max(px, 0.01):.2f}")
+            return b
+        m = q["mid"]
+        filled, avg = self.api.work_order(body, [m, m - 0.01, m - 0.03, None] if m > 0 else [None], wait=12)
+        if filled:
+            o["open"] = False
+            self.fill_log("orb " + sym, "sell", filled, m if m > 0 else None, avg)
+            self.record(sym + f" (ORB {'call' if o['up'] else 'put'})", "buy", filled, o["fill"], avg, (avg - o["fill"]) * 100 * filled)
+        self.save()
+
+    def orb_manage(self):
+        o = self.st["orb"]
+        if not o or not o.get("open"): return
+        r = self.day.range()
+        if not r: return
+        hi, lo = r; mid = (hi + lo) / 2
+        sg = 1 if o["up"] else -1
+        # any completed bar after entry closing back past the middle
+        last = max(self.day.rth) if self.day.rth else -1
+        b = self.day.rth.get(last)
+        if b and (b["c"] - mid) * sg < 0:
+            return self.orb_exit(f"SPY closed {b['c']:.2f} back past range middle {mid:.2f}")
+        q = self.api.quotes([o["symbol"]]).get(o["symbol"])
+        if q and q["mid"] <= o["fill"] * (1 - ORB_OPT_STOP):
+            return self.orb_exit(f"option mid {q['mid']:.2f} is down 30% from {o['fill']:.2f}")
+
+    # -- spreads
+    def spread_value(self, kind):
+        """cost to close one spread at mid now (positive = pay)."""
+        sp = self.st[kind]
+        syms = [occ(self.d, cp, k) for cp, k, s in sp["legs"]]
+        q = self.api.quotes(syms)
+        if any(s not in q for s in syms): return None, None
+        mid = sum(-s * q[sym]["mid"] for (cp, k, s), sym in zip(sp["legs"], syms))
+        nat = sum((q[sym]["ask"] if s < 0 else -q[sym]["bid"]) for (cp, k, s), sym in zip(sp["legs"], syms))
+        return round(mid, 2), round(nat, 2)
+
+    def spread_open(self, kind, S):
+        legs = spread_legs(kind, S)
+        syms = [occ(self.d, cp, k) for cp, k, s in legs]
+        q = self.api.quotes(syms)
+        if any(s not in q for s in syms):
+            log.info("%s: missing quotes, skipping", kind); return
+        credit = round(sum(-s * q[sym]["mid"] for (cp, k, s), sym in zip(legs, syms)), 2)
+        if credit - SLIP * len(legs) <= 0.03:
+            log.info("%s: credit %.2f too small, skipping", kind, credit); return
+        maxloss = WIDTH - credit
+        qty = contracts(self.equity, PCT[kind], maxloss * 100)
+        if qty < 1:
+            log.info("%s: account too small", kind); return
+        log.info("%s: S=%.2f legs %s credit %.2f max loss %.2f -> %d", kind, S, syms, credit, maxloss, qty)
+        cid = f"ms{self.d:%y%m%d}-{kind}in-{int(time.time())}"
+        def body(px, rem):
+            return dict(order_class="mleg", qty=str(rem or qty), type="limit", time_in_force="day",
+                        limit_price=f"{-px:.2f}", client_order_id=cid,
+                        legs=[dict(symbol=sym, ratio_qty="1", side="sell" if s < 0 else "buy",
+                                   position_intent="sell_to_open" if s < 0 else "buy_to_open")
+                              for (cp, k, s), sym in zip(legs, syms)])
+        filled, avg = self.api.work_order(body, [credit, credit - 0.01, credit - 0.02, credit - 0.03])
+        if filled:
+            avg = abs(avg)
+            self.st[kind] = dict(legs=legs, qty=filled, credit=avg, open=True)
+            self.fill_log(kind, "open (credit)", filled, credit, avg)
+            log.info("%s filled %d @ credit %.2f", kind, filled, avg)
+        self.save()
+
+    def spread_close(self, kind, why):
+        sp = self.st[kind]
+        syms = [occ(self.d, cp, k) for cp, k, s in sp["legs"]]
+        mid, nat = self.spread_value(kind)
+        log.info("%s exit (%s): cost to close mid %s natural %s", kind, why, mid, nat)
+        cid = f"ms{self.d:%y%m%d}-{kind}out-{int(time.time())}"
+        def body(px, rem):
+            b = dict(order_class="mleg", qty=str(rem or sp["qty"]), time_in_force="day",
+                     client_order_id=cid,
+                     legs=[dict(symbol=sym, ratio_qty="1", side="buy" if s < 0 else "sell",
+                                position_intent="buy_to_close" if s < 0 else "sell_to_close")
+                           for (cp, k, s), sym in zip(sp["legs"], syms)])
+            if px is None: b["type"] = "market"
+            else: b.update(type="limit", limit_price=f"{px:.2f}")
+            return b
+        m = mid if mid is not None else nat
+        filled, avg = self.api.work_order(body, [m, m + 0.02, m + 0.05, None] if m is not None else [None], wait=12)
+        if filled:
+            sp["open"] = False
+            self.fill_log(kind, "close", filled, m, avg)
+            name = (f"SPY ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
+                    else f"SPY {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
+            self.record(name, "sell", filled, sp["credit"], avg, (sp["credit"] - avg) * 100 * filled)
+        self.save()
+
+    def spread_manage(self, kind):
+        sp = self.st[kind]
+        if not sp or not sp.get("open"): return
+        mid, nat = self.spread_value(kind)
+        if mid is None: return
+        maxloss = WIDTH - sp["credit"]
+        if sp["credit"] - mid <= -SPREAD_STOP * maxloss:
+            self.spread_close(kind, f"loss {sp['credit']-mid:.2f} reached 50% of max loss {maxloss:.2f}")
+
+    def end_of_day(self):
+        o = self.st["orb"]
+        if o and o.get("open"): self.orb_exit("end of day")
+        self.st["eod_done"] = True; self.save()
+
+    def settle(self, spot):
+        """Record expiring spreads: held to expiration, or closed by Alpaca's sell-out."""
+        pos = self.api.positions()
+        orders = self.api.orders_today(self.d)
+        for kind in ("fly", "cs"):
+            sp = self.st[kind]
+            if not sp or not sp.get("open"): continue
+            syms = [occ(self.d, cp, k) for cp, k, s in sp["legs"]]
+            name = (f"SPY ~{sp['legs'][0][1]:g} iron butterfly ±$5 0DTE" if kind == "fly"
+                    else f"SPY {sp['legs'][0][1]:g}/{sp['legs'][1][1]:g} call spread 0DTE")
+            if any(s in pos for s in syms) or self.api.dry:
+                intr = sum(-s * (max(spot - k, 0) if cp == "C" else max(k - spot, 0)) for cp, k, s in sp["legs"])
+                cost = intr  # what the position costs to close at expiration, per spread
+                log.info("%s held to expiration: SPY close %.2f, intrinsic cost %.2f", kind, spot, cost)
+                self.record(name + " (expired)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
+            else:
+                # closed by Alpaca: add up today's fills on these symbols that the bot did not send
+                cash = 0.0
+                for od in orders:
+                    if od.get("client_order_id", "").startswith(f"ms{self.d:%y%m%d}-"): continue
+                    for leg in ([od] + (od.get("legs") or [])):
+                        if leg.get("symbol") in syms and float(leg.get("filled_qty") or 0):
+                            q = float(leg["filled_qty"]) * 100 * float(leg.get("filled_avg_price") or 0)
+                            cash += q if leg["side"] == "sell" else -q
+                cost = -cash / (100 * sp["qty"])
+                log.warning("%s was CLOSED BY ALPACA before expiration (cost to close %.2f per spread)", kind, cost)
+                self.record(name + " (closed by Alpaca)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
+            sp["open"] = False
+        self.st["settled"] = True; self.save()
+
+    def flatten_shares(self):
+        """Paper accounts can be assigned SPY shares at expiration; sell them at the open."""
+        p = self.api.positions().get("SPY")
+        if not p: return
+        q = int(float(p["qty"]))
+        log.warning("found %d SPY shares left from an assignment, closing them", q)
+        self.api.submit(dict(symbol="SPY", qty=str(abs(q)), side="sell" if q > 0 else "buy", type="market",
+                             time_in_force="day", client_order_id=f"ms{self.d:%y%m%d}-flat-{int(time.time())}"))
+
+    # -- main loop
+    def run(self, phase):
+        d = self.d
+        start_t, end_t = {"all": ((8, 50), (16, 5)), "morning": ((8, 50), (12, 30)),
+                          "afternoon": ((12, 30), (16, 5))}[phase]
+        if et_now() > at(d, *end_t):
+            log.info("phase %s already over", phase); return
+        while et_now() < at(d, *start_t): time.sleep(20)
+        self.restore()
+        acct = self.api.account()
+        self.equity = float(acct.get("last_equity") or acct["equity"])
+        log.info("start-of-day equity $%.2f (%s)", self.equity, "paper" if "paper" in self.api.base else "LIVE")
+        if phase in ("all", "morning"):
+            while et_now() < at(d, 9, 30, ): time.sleep(10)
+            self.flatten_shares()
+        done_bars = -99
+        while et_now() < at(d, *end_t):
+            now = et_now()
+            # wait for the next 5-min bar to complete (+12 s for data to land)
+            bars = self.api.bars_today(d)
+            self.day.load(bars)
+            if getattr(self.api, "feed", "sip") != "sip":
+                self.day.range_ready = getattr(self.api, "sip_until", at(d, 9, 0)) >= at(d, 9, 30)
+            last = max(self.day.rth) if self.day.rth else -1
+            if last != done_bars:
+                done_bars = last
+                self.step(last)
+            if now >= at(d, *EOD_CLOSE) and not self.st.get("eod_done"):
+                self.end_of_day()
+            if now >= at(d, *SETTLE_T) and not self.st.get("settled"):
+                closes = {k: b["c"] for k, b in self.day.rth.items()}
+                if 77 in closes:
+                    self.settle(closes[77]); break
+            nxt = now.replace(second=0, microsecond=0) + timedelta(minutes=5 - now.minute % 5)
+            time.sleep(max(5, (nxt - et_now()).total_seconds() + 12))
+        if phase != "morning" and not self.st.get("settled") and self.day.rth:
+            log.warning("no 4:00 PM bar yet, recording expirations from the last bar")
+            self.settle(self.day.rth[max(self.day.rth)]["c"])
+        log.info("phase %s finished", phase)
+
+    def step(self, last):
+        if last < 0: return
+        b = self.day.rth[last]
+        log.info("bar %s close %.2f", b["t"].strftime("%H:%M"), b["c"])
+        if not self.st["orb_done"] and last <= 17:
+            sig = self.day.orb_signal()
+            late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 4  # free data plan: range known only at 9:45 ET
+            if sig == ("none",) or (sig and sig[0] != last and last > sig[0] + late_ok):
+                # no breakout by 11:00 ET, or bot started too late to enter on the signal bar
+                if sig == ("none",): log.info("ORB: no breakout today")
+                else: log.info("ORB: signal bar %s was missed, skipping", sig[0])
+                self.st["orb_done"] = True; self.save()
+            elif sig and sig != ("none",):
+                self.orb_entry(sig)
+        elif not self.st["orb_done"] and last > 17:
+            self.st["orb_done"] = True; self.save()
+        self.orb_manage()
+        if not self.st["spreads_done"] and 53 <= last <= 54 and 53 in self.day.rth:
+            S = self.day.rth[53]["c"]
+            self.spread_open("fly", S); self.spread_open("cs", S)
+            self.st["spreads_done"] = True; self.save()
+        elif not self.st["spreads_done"] and last > 54:
+            self.st["spreads_done"] = True; self.save()
+        for kind in ("fly", "cs"):
+            if 53 < last <= 76: self.spread_manage(kind)
+
+# ---------------------------------------------------------------- replay (historical prices, no orders)
+def replay(d, settle_mode=True):
+    """Runs the same signals on a past day with historical 5-min bars and option trade prices.
+    Fills use last trade +/- 0.02 per leg like the backtest. Returns per-contract P/L per trade."""
+    api = Alpaca()
+    feed = os.environ.get("DATA_FEED", "sip")
+    start = at(d, 9, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    end = at(d, 16, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    js = api.get("/v2/stocks/SPY/bars", base=api.data, timeframe="5Min", start=start, end=end, feed=feed, adjustment="raw", limit=1000)
+    bars = [dict(t=datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET), o=b["o"], h=b["h"], l=b["l"], c=b["c"]) for b in js["bars"]]
+    day = Day(d); day.load(bars)
+    C = {k: b["c"] for k, b in day.rth.items()}
+    settle = C[max(C)]
+    cache = {}
+    def opt_bars(sym):
+        if sym not in cache:
+            j = api.get("/v1beta1/options/bars", base=api.data, symbols=sym, timeframe="5Min", start=start, end=end, limit=1000)
+            cache[sym] = [(datetime.fromisoformat(x["t"].replace("Z", "+00:00")).astimezone(ET), x["c"]) for x in (j.get("bars") or {}).get(sym, [])]
+        return cache[sym]
+    def px(sym, k):  # last trade at or before end of bar k (bar start <= end-5m), at most 30 min old
+        tend = at(d, 9, 30) + timedelta(minutes=5 * (k + 1))
+        s = [(t, c) for t, c in opt_bars(sym) if t <= tend - timedelta(minutes=5)]
+        if not s or (tend - s[-1][0]).total_seconds() > 1800: return None
+        return s[-1][1]
+    out = []
+    sig = day.orb_signal()
+    if sig and sig != ("none",):
+        k, up, S = sig; K, cp = orb_strike(up, S); sym = occ(d, cp, K)
+        a = px(sym, k)
+        if a is not None and a >= 0.05:
+            e = a + SLIP; hi, lo = day.range(); mid = (hi + lo) / 2; sg = 1 if up else -1
+            ex = None; why = "close"
+            for kk in range(k + 1, 77):
+                if (C[kk] - mid) * sg < 0: why = "mid"; b = px(sym, kk); ex = None if b is None else b - SLIP; break
+                b = px(sym, kk)
+                if b is not None and b - SLIP <= e * (1 - ORB_OPT_STOP): why = "-30%"; ex = b - SLIP; break
+            else:
+                ex = max(settle - K, 0) if up else max(K - settle, 0)
+            if ex is not None:
+                out.append(dict(leg="orb", sym=sym, entry=round(e, 2), exit=round(ex, 2), why=why, pnl=round((ex - e) * 100, 2), maxrisk=round(e * 100, 2)))
+    S = C[53]
+    for kind in ("fly", "cs"):
+        legs = spread_legs(kind, S); syms = [occ(d, cp, k) for cp, k, s in legs]
+        pr = [px(s, 53) for s in syms]
+        if None in pr: continue
+        cr = sum(-s * p for (cp, k, s), p in zip(legs, pr)) - len(legs) * SLIP
+        if cr <= 0.03: continue
+        maxloss = WIDTH - cr; pnl = None; why = "expiry"
+        for kk in range(54, 77):
+            v = [px(s, kk) for s in syms]
+            if None in v: continue
+            val = sum(-s * p for (cp, k, s), p in zip(legs, v)) + len(legs) * SLIP
+            if cr - val <= -SPREAD_STOP * maxloss: pnl = (cr - val) * 100; why = "stop"; break
+        if pnl is None:
+            if settle_mode:
+                pnl = (cr - sum(-s * (max(settle - k, 0) if cp == "C" else max(k - settle, 0)) for cp, k, s in legs)) * 100
+            else:  # live rule: close at 15:40 unless call spread short strike > 0.5% OTM
+                kk = 69
+                v = [px(s, kk) for s in syms]
+                far = kind == "cs" and legs[0][1] > C[kk] * 1.005
+                if far or None in v:
+                    pnl = (cr - sum(-s * (max(settle - k, 0) if cp == "C" else max(k - settle, 0)) for cp, k, s in legs)) * 100; why = "expire"
+                else:
+                    pnl = (cr - (sum(-s * p for (cp, k, s), p in zip(legs, v)) + len(legs) * SLIP)) * 100; why = "15:40"
+        out.append(dict(leg=kind, sym=",".join(syms), entry=round(cr, 2), why=why, pnl=round(pnl, 2), maxrisk=round(maxloss * 100, 2)))
+    return out
+
+# ---------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--phase", default="all", choices=["all", "morning", "afternoon", "auto"])
+    ap.add_argument("--replay")
+    ap.add_argument("--live-exits", action="store_true", help="replay with the 15:40 close rule")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args()
+    os.makedirs(LOGDIR, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s",
+                        handlers=[logging.StreamHandler(sys.stdout),
+                                  logging.FileHandler(os.path.join(LOGDIR, f"bot-{et_now():%Y-%m-%d}.log"))])
+    logging.Formatter.converter = lambda *x: et_now().timetuple()
+    if a.replay:
+        for r in replay(date.fromisoformat(a.replay), settle_mode=not a.live_exits): print(r)
+        return
+    api = Alpaca(dry=a.dry_run)
+    d = et_now().date()
+    if not api.is_trading_day(d):
+        log.info("market closed today (%s)", d); return
+    phase = a.phase
+    if phase == "auto":  # GitHub Actions: pick the phase from the time of day
+        phase = "morning" if et_now() < at(d, 12, 25) else "afternoon"
+    Bot(api, d).run(phase)
+
+if __name__ == "__main__":
+    main()
