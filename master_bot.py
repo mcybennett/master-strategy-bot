@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
-Master Strategy v5 bot: three XSP 0DTE trades a day, on Alpaca (paper by default).
+ORB Duo bot (v6): two XSP 0DTE opening-range breakout trades a day, on Alpaca (paper by default).
+
+  v6 (active): ranges = high/low of SPY's first 15 minutes (6:30-6:45 AM PT) and first 30 minutes
+  (6:30-7:00 AM PT). For each range, the first 5-min close above its high buys an XSP call $7 in the
+  money (floor(X)-7), below its low a put (ceil(X)+7), up to the bar closing 9:30 AM PT. 20% of
+  start-of-day equity in premium per leg. Sell when a SPY 5-min close goes back past the breakout
+  line, otherwise at 12:45 PM PT. The v5 premarket ORB and spreads below are switched off
+  (PREMARKET_ORB, SPREADS_ON).
+
+Master Strategy v5 notes (kept for reference):
 
 XSP (mini-SPX, 1/10 of SPX) options are cash-settled, so Alpaca never sells them out
 before the close the way it does near-the-money SPY options. Signals still come from
@@ -38,8 +47,13 @@ import requests
 ET = ZoneInfo("America/New_York")
 ROOT = "XSP"
 PCT = {"orb": 0.20, "fly": 0.05, "cs": 0.05}
+# v6 ORB Duo: two opening-range breakouts; each leg = (range bars, share of balance)
+OR_LEGS = {"o15": dict(nb=3, pct=0.20), "o30": dict(nb=6, pct=0.20)}
+SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
+SPREADS_ON = False    # v6 trades no spreads
+PREMARKET_ORB = False # v6 does not use the premarket range
 MAX_QTY = 100
-ORB_ITM = 5
+ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
 RATIO_FALLBACK = 1.0030   # XSP / SPY if parity quotes are unavailable
 WIDTH = 5
@@ -97,6 +111,26 @@ class Day:
             if b["c"] > hi: return (k, True, b["c"])
             if b["c"] < lo: return (k, False, b["c"])
         return ("none",)
+
+def or_range(day, nb):
+    bs = [day.rth.get(k) for k in range(nb)]
+    if any(b is None for b in bs): return None
+    return max(b["h"] for b in bs), min(b["l"] for b in bs)
+
+def or_signal(day, nb):
+    """(k, up, S, line) for the first close outside the first-nb-bars range in bars nb..SIG_END-1."""
+    r = or_range(day, nb)
+    if not r: return None
+    hi, lo = r
+    last = max(day.rth) if day.rth else -1
+    for k in range(nb, SIG_END):
+        b = day.rth.get(k)
+        if b is None:
+            if k < last: continue
+            return None
+        if b["c"] > hi: return (k, True, b["c"], hi)
+        if b["c"] < lo: return (k, False, b["c"], lo)
+    return ("none",)
 
 def orb_strike(up, X):
     return (math.floor(X) - ORB_ITM, "C") if up else (math.ceil(X) + ORB_ITM, "P")
@@ -252,7 +286,7 @@ class Bot:
         os.makedirs(LOGDIR, exist_ok=True)
         self.state_file = os.path.join(LOGDIR, f"state-{d}.json")
         self.st = {"orb": None, "fly": None, "cs": None, "orb_done": False, "fly_done": False, "cs_done": False,
-                   "ratio": None}
+                   "ratio": None, "o15": None, "o30": None, "o15_done": False, "o30_done": False}
         self.equity = None
 
     # -- XSP price from SPY: ratio from put-call parity on XSP quotes (call - put + strike)
@@ -309,6 +343,15 @@ class Bot:
                 self.st[kind] = dict(legs=legs, qty=q, credit=abs(credit), open=still)
             elif tag in ("orbout",) and self.st["orb"]:
                 self.st["orb"]["open"] = False
+            elif tag.endswith("in") and tag[:-2] in OR_LEGS:
+                leg = tag[:-2]; self.st[leg + "_done"] = True
+                sym = o["symbol"]
+                if sym in pos:
+                    self.st[leg] = dict(symbol=sym, qty=int(float(pos[sym]["qty"])),
+                                        fill=float(o.get("filled_avg_price") or pos[sym]["avg_entry_price"]), open=True,
+                                        up=sym[9] == "C", line=None)
+            elif tag.endswith("out") and tag[:-3] in OR_LEGS and self.st.get(tag[:-3]):
+                self.st[tag[:-3]]["open"] = False
         log.info("state rebuilt from Alpaca orders: %s", self.st)
 
     # -- trade log in the dashboard's format
@@ -396,6 +439,73 @@ class Bot:
         if q and q["mid"] <= o["fill"] * (1 - ORB_OPT_STOP):
             return self.orb_exit(f"option mid {q['mid']:.2f} is down 30% from {o['fill']:.2f}")
 
+    # -- v6 opening-range legs
+    def leg_entry(self, leg, sig):
+        k, up, S, line = sig
+        X = S * self.ratio(S)
+        K, cp = orb_strike(up, X)
+        sym = occ(self.d, cp, K)
+        self.st[leg + "_done"] = True
+        held = [self.st[l]["symbol"] for l in OR_LEGS if self.st.get(l) and self.st[l].get("open")]
+        q = self.api.quotes([sym]).get(sym)
+        if not q or q["mid"] < 0.05:
+            log.info("%s: no usable quote for %s (XSP ~%.2f), skipping", leg, sym, X); self.save(); return
+        qty = contracts(self.equity, OR_LEGS[leg]["pct"], q["mid"] * 100)
+        if qty < 1:
+            log.info("%s: account too small for 1 contract at %.2f", leg, q["mid"]); self.save(); return
+        log.info("%s signal: bar %d close %.2f %s %.2f, buying %d x %s (mid %.2f)%s", leg, k, S, "above" if up else "below",
+                 line, qty, sym, q["mid"], " (same option as the other leg)" if sym in held else "")
+        cid = f"ms{self.d:%y%m%d}-{leg}in-{int(time.time())}"
+        def body(px, rem):
+            return dict(symbol=sym, qty=str(rem or qty), side="buy", type="limit", time_in_force="day",
+                        limit_price=f"{px:.2f}", client_order_id=cid)
+        step = 0.05 if q["mid"] >= 3 else 0.01
+        filled, avg = self.api.work_order(body, [tick(q["mid"] + i * step, True) for i in range(4)])
+        if filled:
+            self.st[leg] = dict(symbol=sym, qty=filled, fill=avg, open=True, up=up, line=line)
+            self.fill_log(leg + " " + sym, "buy", filled, q["mid"], avg)
+            log.info("%s filled %d @ %.2f", leg, filled, avg)
+        else:
+            log.info("%s: no fill, skipped for today", leg)
+        self.save()
+
+    def leg_exit(self, leg, why):
+        o = self.st[leg]; sym = o["symbol"]
+        q = None
+        for i in range(3):   # a missing quote is usually momentary: retry before falling back to market
+            q = self.api.quotes([sym]).get(sym)
+            if q: break
+            time.sleep(10)
+        q = q or dict(bid=0, mid=0)
+        log.info("%s exit (%s): selling %d x %s, bid %.2f mid %.2f", leg, why, o["qty"], sym, q["bid"], q["mid"])
+        cid = f"ms{self.d:%y%m%d}-{leg}out-{int(time.time())}"
+        def body(px, rem):
+            b = dict(symbol=sym, qty=str(rem or o["qty"]), side="sell", time_in_force="day", client_order_id=cid)
+            if px is None: b["type"] = "market"
+            else: b.update(type="limit", limit_price=f"{max(px, 0.01):.2f}")
+            return b
+        m = q["mid"]; step = 0.05 if m >= 3 else 0.01
+        filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
+        if filled:
+            o["open"] = False
+            self.fill_log(leg + " " + sym, "sell", filled, m if m > 0 else None, avg)
+            name = f"{sym} ({'15' if leg == 'o15' else '30'}-min ORB {'call' if o['up'] else 'put'})"
+            self.record(name, "buy", filled, o["fill"], avg, (avg - o["fill"]) * 100 * filled)
+        self.save()
+
+    def leg_manage(self, leg, last):
+        o = self.st.get(leg)
+        if not o or not o.get("open"): return
+        line = o.get("line")
+        if line is None:
+            r = or_range(self.day, OR_LEGS[leg]["nb"])
+            if not r: return
+            line = o["line"] = r[0] if o["up"] else r[1]
+        b = self.day.rth.get(last)
+        sg = 1 if o["up"] else -1
+        if b and (b["c"] - line) * sg < 0:
+            self.leg_exit(leg, f"SPY closed {b['c']:.2f} back past the breakout line {line:.2f}")
+
     # -- spreads
     def spread_value(self, kind):
         """cost to close one spread at mid now (positive = pay)."""
@@ -474,6 +584,8 @@ class Bot:
     def end_of_day(self):
         o = self.st["orb"]
         if o and o.get("open"): self.orb_exit("end of day")
+        for leg in OR_LEGS:
+            if self.st.get(leg) and self.st[leg].get("open"): self.leg_exit(leg, "12:45 PM PT close")
         self.st["eod_done"] = True; self.save()
 
     def settle(self, spy_close):
@@ -519,8 +631,8 @@ class Bot:
     # -- main loop
     def run(self, phase):
         d = self.d
-        start_t, end_t = {"all": ((8, 50), (16, 5)), "morning": ((8, 50), (12, 30)),
-                          "afternoon": ((12, 30), (16, 5))}[phase]
+        start_t, end_t = {"all": ((8, 50), (16, 5)), "morning": ((8, 50), (12, 34)),
+                          "afternoon": ((12, 34), (16, 5))}[phase]
         if et_now() > at(d, *end_t):
             log.info("phase %s already over", phase); return
         while et_now() < at(d, *start_t): time.sleep(20)
@@ -560,6 +672,21 @@ class Bot:
         if last < 0: return
         b = self.day.rth[last]
         log.info("bar %s close %.2f", b["t"].strftime("%H:%M"), b["c"])
+        late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
+        for leg, cfg in OR_LEGS.items():
+            if not self.st.get(leg + "_done") and last < SIG_END:
+                sig = or_signal(self.day, cfg["nb"])
+                if sig and sig != ("none",):
+                    if last > sig[0] + late_ok:
+                        log.info("%s: signal bar %s was missed, skipping", leg, sig[0]); self.st[leg + "_done"] = True; self.save()
+                    else:
+                        self.leg_entry(leg, sig)
+            elif not self.st.get(leg + "_done") and last >= SIG_END:
+                log.info("%s: no breakout today", leg); self.st[leg + "_done"] = True; self.save()
+            elif self.st.get(leg) and self.st[leg].get("open") and last > 0:
+                self.leg_manage(leg, last)
+        if not PREMARKET_ORB:
+            self.st["orb_done"] = True
         if not self.st["orb_done"] and last <= 17:
             sig = self.day.orb_signal()
             late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 4  # free data plan: range known only at 9:45 ET
@@ -573,7 +700,7 @@ class Bot:
         elif not self.st["orb_done"] and last > 17:
             self.st["orb_done"] = True; self.save()
         self.orb_manage()
-        for kind, kb in (("fly", FLY_K), ("cs", CS_K)):
+        for kind, kb in (("fly", FLY_K), ("cs", CS_K)) if SPREADS_ON else ():
             if not self.st.get(kind + "_done") and kb <= last <= kb + 1 and kb in self.day.rth:
                 self.spread_open(kind, self.day.rth[kb]["c"])
                 self.st[kind + "_done"] = True; self.save()
@@ -581,7 +708,7 @@ class Bot:
                 log.info("%s: entry bar missed, skipping", kind)
                 self.st[kind + "_done"] = True; self.save()
             if kb < last <= 76: self.spread_manage(kind)
-        if 70 <= last <= 76:
+        if SPREADS_ON and 70 <= last <= 76:
             self.ratio(b["c"])   # keep the ratio fresh for the settlement estimate
 
 # ---------------------------------------------------------------- replay (historical prices, no orders)
@@ -639,6 +766,47 @@ def replay(d, api=None):
         out.append(dict(leg=kind, sym=",".join(syms), entry=round(cr, 2), why="settled", pnl=round(pnl, 2), maxrisk=round((WIDTH - cr) * 100, 2)))
     return out
 
+def replay_v6(d, api=None):
+    """ORB Duo on a past day: historical SPY bars and XSP option trade prices, last trade +/- SLIP."""
+    api = api or Alpaca()
+    start = at(d, 9, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    end = at(d, 16, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    js = api.get("/v2/stocks/SPY/bars", base=api.data, timeframe="5Min", start=start, end=end, feed="sip", adjustment="raw", limit=1000)
+    bars = [dict(t=datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET), o=b["o"], h=b["h"], l=b["l"], c=b["c"]) for b in js["bars"]]
+    day = Day(d); day.load(bars)
+    C = {k: b["c"] for k, b in day.rth.items()}
+    cache = {}
+    def px(sym, k, fresh=25):
+        if sym not in cache:
+            j = api.get("/v1beta1/options/bars", base=api.data, symbols=sym, timeframe="5Min", start=start, end=end, limit=1000)
+            cache[sym] = [(datetime.fromisoformat(x["t"].replace("Z", "+00:00")).astimezone(ET), x["c"]) for x in (j.get("bars") or {}).get(sym, [])]
+        t0 = at(d, 9, 30) + timedelta(minutes=5 * k)
+        s = [(t, c) for t, c in cache[sym] if t <= t0]
+        if not s or (t0 - s[-1][0]).total_seconds() > fresh * 60: return None
+        return s[-1][1]
+    out = []
+    for leg, cfg in OR_LEGS.items():
+        sig = or_signal(day, cfg["nb"])
+        if not sig or sig == ("none",): continue
+        k, up, S, line = sig
+        R = None; k0 = round(S * RATIO_FALLBACK); best = None
+        for K in range(k0 - 2, k0 + 3):
+            c, p = px(occ(d, "C", K), k), px(occ(d, "P", K), k)
+            if c is not None and p is not None and (best is None or abs(c - p) < best[0]): best = (abs(c - p), (K + c - p) / S)
+        R = best[1] if best and 0.99 < best[1] < 1.02 else RATIO_FALLBACK
+        K, cp = orb_strike(up, S * R); sym = occ(d, cp, K)
+        a = px(sym, k, fresh=0)
+        if a is None or a < 0.5: continue
+        e = a + SLIP; sg = 1 if up else -1; ex = None; why = "3:45 ET"
+        for kk in range(k + 1, 75):
+            if (C[kk] - line) * sg < 0: why = "line"; ex = px(sym, kk); break
+        else:
+            ex = px(sym, 74)
+        if ex is None: continue
+        ex -= SLIP
+        out.append(dict(leg=leg, sym=sym, entry=round(e, 2), exit=round(ex, 2), why=why, pnl=round((ex - e) * 100, 2)))
+    return out
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -652,7 +820,7 @@ def main():
                                   logging.FileHandler(os.path.join(LOGDIR, f"bot-{et_now():%Y-%m-%d}.log"))])
     logging.Formatter.converter = lambda *x: et_now().timetuple()
     if a.replay:
-        for r in replay(date.fromisoformat(a.replay)): print(r)
+        for r in replay_v6(date.fromisoformat(a.replay)): print(r)
         return
     api = Alpaca(dry=a.dry_run)
     d = et_now().date()
@@ -660,7 +828,7 @@ def main():
         log.info("market closed today (%s)", d); return
     phase = a.phase
     if phase == "auto":  # GitHub Actions: pick the phase from the time of day
-        phase = "morning" if et_now() < at(d, 12, 25) else "afternoon"
+        phase = "morning" if et_now() < at(d, 12, 30) else "afternoon"
     Bot(api, d).run(phase)
 
 if __name__ == "__main__":

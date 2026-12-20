@@ -2,28 +2,26 @@
 
 The bot trades the Master Strategy every weekday on an Alpaca **paper** account. It runs on GitHub Actions, so no computer needs to be on.
 
-## What it does each day (Pacific time) — Master Strategy v5 (XSP)
+## What it does each day (Pacific time): ORB Duo (v6)
 
-v5 trades **XSP** options (mini-SPX, 1/10 the size of SPX). They are cash-settled, so Alpaca never sells them out before the close the way it does near-the-money SPY options. Signals still come from SPY's 5-minute chart.
+The bot trades **XSP** options (mini-SPX, 1/10 the size of SPX). They are cash-settled, so Alpaca never sells them out before the close the way it does near-the-money SPY options. Signals come from SPY's 5-minute chart.
 
 | Time | Action |
 |---|---|
-| 6:00–6:30 AM | Marks the premarket range (high and low of SPY's 5-minute bars) |
-| 6:35–8:00 AM | On the first 5-minute close above the high or below the low, buys an XSP call $5 in the money (or a put $5 in the money). Size: 20% of the start-of-day balance in premium |
-| Every 5 minutes | Sells the ORB option if SPY closes back past the middle of the range |
-| 10:05 AM | Sells an at-the-money XSP iron butterfly with $5 wings (5% risk), held to settlement |
-| 11:00 AM | Sells an at-the-money XSP $5 call spread (5% risk), held to settlement |
-| 12:45 PM | Sells the ORB option if it is still open |
-| 1:00 PM | The spreads cash-settle at the official close. The bot records an estimate from SPY's close; Alpaca books the exact cash the next morning |
+| 6:30–6:45 AM | Marks the 15-minute opening range (high and low) |
+| 6:30–7:00 AM | Marks the 30-minute opening range |
+| 6:45–9:30 AM | For each range: on the first 5-minute close above its high, buys an XSP call $7 in the money; below its low, a put $7 in the money. 20% of the start-of-day balance in premium per range |
+| Every 5 minutes | Sells a trade if SPY closes back past that range's breakout line |
+| 12:45 PM | Sells anything still open |
 
-Sizing is the start-of-day balance × the share ÷ the trade's maximum loss, rounded down to whole contracts, with at most 100 contracts. Orders are limit orders at the mid price, stepped up to 3 ticks, then given up (exits fall back to a market order). XSP prices of $3 and up trade in 5-cent steps.
+Sizing is the start-of-day balance × 20% ÷ the option's price, rounded down to whole contracts, at most 100. Orders are limit orders at the mid price, stepped up to 3 ticks, then given up (exits fall back to a market order). XSP prices of $3 and up trade in 5-cent steps.
 
-The ORB needs real-time data from 6:30 AM. On Alpaca's free plan the premarket range is only known at 6:45 AM, so many ORB trades are skipped or late. With the Algo Trader Plus plan, set the repository variable `DATA_FEED` to `sip`.
+Backtest (real XSP-equivalent prices, 2¢ fills, $0.57 fees): $10k → $438k in 2026 alone; $10k from Feb 2024 → $2.41M by Dec 18, 2026. Worst drop −37% to −46%. Expect less live.
 
 ## Files it writes (in `logs/`, saved to this repository after every run)
 
 - `trades.csv`: one row per finished trade, in the same columns as the P/L dashboard (date, symbol, side, qty, entry_price, exit_price, pnl).
-- `fills.csv`: every order, with the mid price when it was sent and the fill. This is the number that decides whether the strategy works live. The v5 backtest assumed 2 cents per leg (3 cents still reached $595k).
+- `fills.csv`: every order, with the mid price when it was sent and the fill. This is the number that decides whether the strategy works live. The backtest assumed 2 cents per contract.
 - `bot-YYYY-MM-DD.log`: everything the bot saw and did.
 
 ## One-time setup
