@@ -1,0 +1,4 @@
+date,symbol,side,qty,entry_price,exit_price,pnl
+2026-12-21,XSP261221P00740000 XSP put (Noise band),buy,1,7.74,6.55,-119.0
+2026-12-21,XSP261221P00742000 XSP put (15-min ORB re-entry),buy,1,8.99,8.51,-48.0
+2026-12-21,XSP261221P00742000 XSP put (30-min ORB re-entry),buy,1,9.66,8.52,-114.0
