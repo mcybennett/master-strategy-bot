@@ -83,6 +83,7 @@ RE_MAX, RE_EXIT = 4, 48                              # max trades per range; sel
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
+DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # TEST: no new trades after this loss on the day (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
@@ -509,6 +510,11 @@ class Bot:
             elif tag.endswith("out") and tag[:-3] in OR_LEGS and self.st.get(tag[:-3]):
                 self.st[tag[:-3]]["open"] = False
         self.st["rebuilt"] = True
+        try:   # TEST daily stop: today's closed-trade P/L from the trade log the morning run saved
+            with open(os.path.join(LOGDIR, "trades.csv")) as f:
+                self.st["realized"] = sum(float(r["pnl"]) for r in csv.DictReader(f) if r["date"] == str(self.d))
+        except Exception:
+            pass
         log.info("state rebuilt from Alpaca orders: %s", self.st)
 
     # -- trade log in the dashboard's format
@@ -519,6 +525,7 @@ class Bot:
             w = csv.writer(f)
             if new: w.writerow(["date", "symbol", "side", "qty", "entry_price", "exit_price", "pnl"])
             w.writerow([self.d, symbol, side, qty, round(entry, 2), round(exit_, 2), round(pnl, 2)])
+        self.st["realized"] = self.st.get("realized", 0.0) + pnl
         log.info("TRADE %s %s x%d entry %.2f exit %.2f P/L $%.2f", symbol, side, qty, entry, exit_, pnl)
 
     def fill_log(self, trade, action, qty, mid, fill):
@@ -665,6 +672,9 @@ class Bot:
 
     # -- v7 Momentum Trio legs
     def trio_entry(self, leg, sig):
+        if DAILY_STOP and self.equity and self.st.get("realized", 0.0) <= -DAILY_STOP * self.equity:
+            log.info("%s: daily loss stop hit (closed trades %.2f), no new trades today", leg, self.st["realized"])
+            self.st[leg + "_done"] = True; self.st[leg + "_stop"] = True; self.save(); return
         k, up, S = sig
         cfg = TRIO.get(leg) or RE_LEGS[leg]
         X = S * self.ratio(S)
