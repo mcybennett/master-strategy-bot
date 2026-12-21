@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """
-ORB Duo bot (v6): two XSP 0DTE opening-range breakout trades a day, on Alpaca (paper by default).
+Momentum Trio bot (v7): three XSP 0DTE trades a day, on Alpaca (paper by default). Signals from
+SPY 5-minute bars. 10% of start-of-day equity in premium per trade, at most 25 contracts.
+
+  1. Noise band (Zarattini/Aziz/Barbon): sigma[j] = average |close of bar j / day open - 1| over
+     the last 14 full days. Bars closing 10:00-12:30 ET: close above open*(1+sigma) buys an XSP
+     call $7 in the money, below open*(1-sigma) a put. Sold when a SPY close falls back inside
+     max(band, VWAP) (calls) / min(band, VWAP) (puts), otherwise at 15:35 ET.
+  2. New day high: bars closing 10:35-13:30 ET, the first close at/above the day's high so far and
+     above VWAP buys a call $9 in the money (new low below VWAP: put). Sold when SPY closes back
+     across VWAP, otherwise held to cash settlement.
+  3. Late-day fade: at the bar closing 15:10 ET, if SPY is more than 0.3% from yesterday's close,
+     buy a $2 in-the-money option against the move. Held to cash settlement.
+
+ORB Duo (v6, now off: OR_LEGS empty):
 
   v6 (active): ranges = high/low of SPY's first 15 minutes (6:30-6:45 AM PT) and first 30 minutes
   (6:30-7:00 AM PT). For each range, the first 5-min close above its high buys an XSP call $7 in the
@@ -49,11 +62,18 @@ ET = ZoneInfo("America/New_York")
 ROOT = "XSP"
 PCT = {"orb": 0.20, "fly": 0.05, "cs": 0.05}
 # v6 ORB Duo: two opening-range breakouts; each leg = (range bars, share of balance)
-OR_LEGS = {"o15": dict(nb=3, pct=0.20), "o30": dict(nb=6, pct=0.20)}
+OR_LEGS = {}   # v6 ORB Duo legs, off in v7. Were: {"o15": dict(nb=3, pct=0.20), "o30": dict(nb=6, pct=0.20)}
+# v7 Momentum Trio
+TRIO = {"nb": dict(pct=0.10, itm=7, name="Noise band"),
+        "nh": dict(pct=0.10, itm=9, name="New day high"),
+        "fd": dict(pct=0.10, itm=2, name="Late-day fade")}
+NB_MULT, NB_FIRST, NB_END, NB_EXIT = 1.0, 5, 36, 73   # signal bars 5..35; sell after bar 72 (15:35 ET)
+NH_FIRST, NH_END = 12, 48                            # signal bars 12..47
+FD_BAR, FD_THR = 67, 0.003                           # bar closing 15:10 ET
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
-MAX_QTY = 100
+MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
 RATIO_FALLBACK = 1.0030   # XSP / SPY if parity quotes are unavailable
@@ -133,6 +153,76 @@ def or_signal(day, nb):
         if b["c"] < lo: return (k, False, b["c"], lo)
     return ("none",)
 
+# -- v7 Momentum Trio (pure)
+def vwap(day, k):
+    num = den = 0.0
+    for j in range(k + 1):
+        b = day.rth.get(j)
+        if b is None: continue
+        v = b.get("v") or 0
+        num += (b["h"] + b["l"] + b["c"]) / 3 * v; den += v
+    return num / den if den else day.rth[k]["c"]
+
+def noise_sigma(hist):
+    """hist: list of past full days (oldest first), each a list of 78 (open, close) pairs by bar.
+    Returns sigma per bar index from the last 14 days, or None."""
+    h = hist[-14:]
+    if len(h) < 14: return None
+    return [sum(abs(day[j][1] / day[0][0] - 1) for day in h) / 14 for j in range(78)]
+
+def _first_missing(day, j):
+    """None if bar j is present; 'skip' if it is missing but later bars exist; 'wait' if not yet complete."""
+    if j in day.rth: return None
+    last = max(day.rth) if day.rth else -1
+    return "skip" if j < last else "wait"
+
+def nb_band(day, sig, j):
+    o = day.rth[0]["o"]
+    return o * (1 + NB_MULT * sig[j]), o * (1 - NB_MULT * sig[j])
+
+def nb_signal(day, sig):
+    if sig is None or 0 not in day.rth: return None
+    for j in range(NB_FIRST, NB_END):
+        m = _first_missing(day, j)
+        if m == "skip": continue
+        if m == "wait": return None
+        u, l = nb_band(day, sig, j); c = day.rth[j]["c"]
+        if c > u: return (j, True, c)
+        if c < l: return (j, False, c)
+    return ("none",)
+
+def nb_stop(day, sig, j, up):
+    u, l = nb_band(day, sig, j); c = day.rth[j]["c"]; vw = vwap(day, j)
+    return c < max(u, vw) if up else c > min(l, vw)
+
+def nh_signal(day):
+    for j in range(NH_FIRST, NH_END):
+        m = _first_missing(day, j)
+        if m == "skip": continue
+        if m == "wait": return None
+        prev = [day.rth[k] for k in range(j) if k in day.rth]
+        if not prev: continue
+        hi = max(b["h"] for b in prev); lo = min(b["l"] for b in prev)
+        c = day.rth[j]["c"]; vw = vwap(day, j)
+        if c >= hi and c > vw: return (j, True, c)
+        if c <= lo and c < vw: return (j, False, c)
+    return ("none",)
+
+def nh_stop(day, j, up):
+    c = day.rth[j]["c"]; vw = vwap(day, j)
+    return (c - vw) * (1 if up else -1) < 0
+
+def fd_signal(day, prev_close):
+    if prev_close is None: return ("none",)
+    b = day.rth.get(FD_BAR)
+    if b is None: return None
+    m = b["c"] / prev_close - 1
+    if abs(m) < FD_THR: return ("none",)
+    return (FD_BAR, m < 0, b["c"])
+
+def trio_strike(up, X, itm):
+    return (math.floor(X) - itm, "C") if up else (math.ceil(X) + itm, "P")
+
 def orb_strike(up, X):
     return (math.floor(X) - ORB_ITM, "C") if up else (math.ceil(X) + ORB_ITM, "P")
 
@@ -201,7 +291,7 @@ class Alpaca:
         if end: p["end"] = end.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
         js = self.get("/v2/stocks/SPY/bars", base=self.data, **p)
         return {datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET):
-                dict(o=b["o"], h=b["h"], l=b["l"], c=b["c"]) for b in js.get("bars") or []}
+                dict(o=b["o"], h=b["h"], l=b["l"], c=b["c"], v=b.get("v", 0)) for b in js.get("bars") or []}
 
     def bars_today(self, d):
         """Completed 5-min SPY bars from 9:00 ET. With the paid data plan (DATA_FEED=sip) these
@@ -222,6 +312,28 @@ class Alpaca:
             self.sip_until = (sip_last + timedelta(minutes=5)) if sip_last else at(d, 9, 0)
         out = [dict(t=t, **b) for t, b in sorted(m.items()) if t + timedelta(minutes=5) <= now]
         return out
+
+    def history(self, d, days=30):
+        """Full regular-session days before d (oldest first): ({date: [(open, close) x 78]}, prev_close)."""
+        start = at(d - timedelta(days=days), 9, 30).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        end = at(d, 0, 0).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        out, token = [], None
+        while True:
+            p = dict(timeframe="5Min", start=start, end=end, feed="sip", adjustment="raw", limit=10000)
+            if token: p["page_token"] = token
+            js = self.get("/v2/stocks/SPY/bars", base=self.data, **p)
+            out += js.get("bars") or []
+            token = js.get("next_page_token")
+            if not token: break
+        byday = {}
+        for b in out:
+            t = datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET)
+            k = bar_index(t)
+            if 0 <= k < 78: byday.setdefault(t.date(), {})[k] = (b["o"], b["c"])
+        full = [[m[k] for k in range(78)] for dd, m in sorted(byday.items()) if len(m) == 78]
+        last_day = max(byday) if byday else None
+        prev_close = byday[last_day][max(byday[last_day])][1] if last_day else None
+        return full, prev_close
 
     def quotes(self, symbols):
         js = self.get("/v1beta1/options/quotes/latest", base=self.data,
@@ -344,6 +456,15 @@ class Bot:
                 self.st[kind] = dict(legs=legs, qty=q, credit=abs(credit), open=still)
             elif tag in ("orbout",) and self.st["orb"]:
                 self.st["orb"]["open"] = False
+            elif tag.endswith("in") and tag[:-2] in TRIO:
+                leg = tag[:-2]; self.st[leg + "_done"] = True
+                sym = o["symbol"]
+                if sym in pos:
+                    self.st[leg] = dict(symbol=sym, qty=int(float(pos[sym]["qty"])),
+                                        fill=float(o.get("filled_avg_price") or pos[sym]["avg_entry_price"]), open=True,
+                                        up=sym[9] == "C", k=-1, strike=int(sym[-8:]) / 1000)
+            elif tag.endswith("out") and tag[:-3] in TRIO and self.st.get(tag[:-3]):
+                self.st[tag[:-3]]["open"] = False
             elif tag.endswith("in") and tag[:-2] in OR_LEGS:
                 leg = tag[:-2]; self.st[leg + "_done"] = True
                 sym = o["symbol"]
@@ -507,6 +628,91 @@ class Bot:
         if b and (b["c"] - line) * sg < 0:
             self.leg_exit(leg, f"SPY closed {b['c']:.2f} back past the breakout line {line:.2f}")
 
+    # -- v7 Momentum Trio legs
+    def trio_entry(self, leg, sig):
+        k, up, S = sig
+        cfg = TRIO[leg]
+        X = S * self.ratio(S)
+        K, cp = trio_strike(up, X, cfg["itm"])
+        sym = occ(self.d, cp, K)
+        self.st[leg + "_done"] = True
+        q = self.api.quotes([sym]).get(sym)
+        if not q or q["mid"] < 0.05:
+            log.info("%s: no usable quote for %s (XSP ~%.2f), skipping", leg, sym, X); self.save(); return
+        qty = contracts(self.equity, cfg["pct"], q["mid"] * 100)
+        if qty < 1:
+            log.info("%s: account too small for 1 contract at %.2f", leg, q["mid"]); self.save(); return
+        log.info("%s (%s) signal: bar %d close %.2f, buying %d x %s (mid %.2f)", leg, cfg["name"], k, S, qty, sym, q["mid"])
+        cid = f"ms{self.d:%y%m%d}-{leg}in-{int(time.time())}"
+        def body(px, rem):
+            return dict(symbol=sym, qty=str(rem or qty), side="buy", type="limit", time_in_force="day",
+                        limit_price=f"{px:.2f}", client_order_id=cid)
+        step = 0.05 if q["mid"] >= 3 else 0.01
+        filled, avg = self.api.work_order(body, [tick(q["mid"] + i * step, True) for i in range(4)])
+        if filled:
+            self.st[leg] = dict(symbol=sym, qty=filled, fill=avg, open=True, up=up, k=k, strike=K)
+            self.fill_log(leg + " " + sym, "buy", filled, q["mid"], avg)
+            log.info("%s filled %d @ %.2f", leg, filled, avg)
+        else:
+            log.info("%s: no fill, skipped for today", leg)
+        self.save()
+
+    def trio_name(self, leg):
+        o = self.st[leg]
+        return f"{o['symbol']} XSP {'call' if o['up'] else 'put'} ({TRIO[leg]['name']})"
+
+    def trio_exit(self, leg, why):
+        o = self.st[leg]; sym = o["symbol"]
+        q = None
+        for i in range(3):
+            q = self.api.quotes([sym]).get(sym)
+            if q: break
+            time.sleep(10)
+        q = q or dict(bid=0, mid=0)
+        log.info("%s exit (%s): selling %d x %s, bid %.2f mid %.2f", leg, why, o["qty"], sym, q["bid"], q["mid"])
+        cid = f"ms{self.d:%y%m%d}-{leg}out-{int(time.time())}"
+        def body(px, rem):
+            b = dict(symbol=sym, qty=str(rem or o["qty"]), side="sell", time_in_force="day", client_order_id=cid)
+            if px is None: b["type"] = "market"
+            else: b.update(type="limit", limit_price=f"{max(px, 0.01):.2f}")
+            return b
+        m = q["mid"]; step = 0.05 if m >= 3 else 0.01
+        filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
+        if filled:
+            o["open"] = False
+            self.fill_log(leg + " " + sym, "sell", filled, m if m > 0 else None, avg)
+            self.record(self.trio_name(leg), "buy", filled, o["fill"], avg, (avg - o["fill"]) * 100 * filled)
+        self.save()
+
+    def trio_step(self, last):
+        late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
+        for leg in TRIO:
+            o = self.st.get(leg)
+            if not self.st.get(leg + "_done"):
+                if leg == "nb": sig = nb_signal(self.day, self.sigma)
+                elif leg == "nh": sig = nh_signal(self.day)
+                else: sig = fd_signal(self.day, self.prev_close)
+                if leg == "nb" and self.sigma is None:
+                    log.info("nb: no 14-day history, skipping today"); self.st[leg + "_done"] = True; self.save(); continue
+                if sig == ("none",):
+                    log.info("%s: no signal today", leg); self.st[leg + "_done"] = True; self.save()
+                elif sig:
+                    if last > sig[0] + late_ok:
+                        log.info("%s: signal bar %s was missed, skipping", leg, sig[0]); self.st[leg + "_done"] = True; self.save()
+                    else:
+                        self.trio_entry(leg, sig)
+            elif o and o.get("open") and last > o.get("k", -1) and last in self.day.rth:
+                if leg == "nb":
+                    if last <= NB_EXIT - 1 and nb_stop(self.day, self.sigma, last, o["up"]):
+                        self.trio_exit(leg, f"SPY closed {self.day.rth[last]['c']:.2f} back inside the band/VWAP")
+                    elif last >= NB_EXIT - 1:
+                        self.trio_exit(leg, "15:35 ET time exit")
+                elif leg == "nh":
+                    if last <= 76 and nh_stop(self.day, last, o["up"]):
+                        self.trio_exit(leg, f"SPY closed {self.day.rth[last]['c']:.2f} back across VWAP {vwap(self.day, last):.2f}")
+        if 70 <= last <= 76 and any(self.st.get(l) and self.st[l].get("open") for l in ("nh", "fd")):
+            self.ratio(self.day.rth[last]["c"])   # fresh ratio for the settlement estimate
+
     # -- spreads
     def spread_value(self, kind):
         """cost to close one spread at mid now (positive = pay)."""
@@ -587,6 +793,7 @@ class Bot:
         if o and o.get("open"): self.orb_exit("end of day")
         for leg in OR_LEGS:
             if self.st.get(leg) and self.st[leg].get("open"): self.leg_exit(leg, "12:45 PM PT close")
+        if self.st.get("nb") and self.st["nb"].get("open"): self.trio_exit("nb", "end of day (missed 15:35 exit)")
         self.st["eod_done"] = True; self.save()
 
     def settle(self, spy_close):
@@ -618,6 +825,14 @@ class Bot:
                 log.warning("%s was CLOSED BY ALPACA before expiration (cost to close %.2f per spread)", kind, cost)
                 self.record(name + " (closed by Alpaca)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
             sp["open"] = False
+        for leg in ("nh", "fd", "nb"):
+            o = self.st.get(leg)
+            if not o or not o.get("open"): continue
+            K = o.get("strike") or int(o["symbol"][-8:]) / 1000
+            value = max(spot - K, 0) if o["up"] else max(K - spot, 0)
+            log.info("%s held to settlement: XSP ~%.2f, strike %g, worth %.2f", leg, spot, K, value)
+            self.record(self.trio_name(leg) + " settled", "buy", o["qty"], o["fill"], value, (value - o["fill"]) * 100 * o["qty"])
+            o["open"] = False
         self.st["settled"] = True; self.save()
 
     def flatten_shares(self):
@@ -641,6 +856,14 @@ class Bot:
         acct = self.api.account()
         self.equity = float(acct.get("last_equity") or acct["equity"])
         log.info("start-of-day equity $%.2f (%s)", self.equity, "paper" if "paper" in self.api.base else "LIVE")
+        self.sigma, self.prev_close = None, None
+        if TRIO:
+            try:
+                hist, self.prev_close = self.api.history(d)
+                self.sigma = noise_sigma(hist)
+                log.info("history: %d full days, previous close %s, noise band ready: %s", len(hist), self.prev_close, self.sigma is not None)
+            except Exception as e:
+                log.warning("history fetch failed (%s): noise band and fade off today", e)
         if phase in ("all", "morning"):
             while et_now() < at(d, 9, 30, ): time.sleep(10)
             self.flatten_shares()
@@ -673,6 +896,7 @@ class Bot:
         if last < 0: return
         b = self.day.rth[last]
         log.info("bar %s close %.2f", b["t"].strftime("%H:%M"), b["c"])
+        if TRIO: self.trio_step(last)
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
         for leg, cfg in OR_LEGS.items():
             if not self.st.get(leg + "_done") and last < SIG_END:
