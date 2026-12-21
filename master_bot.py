@@ -300,6 +300,15 @@ class Alpaca:
     def is_trading_day(self, d):
         cal = self.get("/v2/calendar", start=d.isoformat(), end=d.isoformat())
         return bool(cal) and cal[0]["date"] == d.isoformat()
+    def close_hm(self, d):
+        """Market close (ET) from Alpaca's calendar: (16, 0) normally, (13, 0) on early-close days."""
+        try:
+            cal = self.get("/v2/calendar", start=d.isoformat(), end=d.isoformat())
+            h, m = cal[0]["close"].split(":")[:2]
+            return int(h), int(m)
+        except Exception as e:
+            log.warning("calendar close time unknown (%s), assuming 4:00 PM ET", e)
+            return 16, 0
 
     # data
     def _bars(self, d, feed, end=None):
@@ -418,6 +427,7 @@ class Bot:
         self.st = {"orb": None, "fly": None, "cs": None, "orb_done": False, "fly_done": False, "cs_done": False,
                    "ratio": None, "o15": None, "o30": None, "o15_done": False, "o30_done": False}
         self.equity = None
+        self.cut = None
 
     # -- XSP price from SPY: ratio from put-call parity on XSP quotes (call - put + strike)
     def ratio(self, spy):
@@ -905,11 +915,31 @@ class Bot:
         self.api.submit(dict(symbol="SPY", qty=str(abs(q)), side="sell" if q > 0 else "buy", type="market",
                              time_in_force="day", client_order_id=f"ms{self.d:%y%m%d}-flat-{int(time.time())}"))
 
+    def early_close_exit(self, last):
+        """Early-close day (e.g. Christmas Eve, 1 PM ET): sell every open option 15 minutes before
+        the close and take no new trades, instead of leaving time exits that would fall after the close."""
+        if self.st.get("early_done"): return
+        for leg in list(TRIO) + list(RE_LEGS):
+            o = self.st.get(leg)
+            if o and o.get("open"):
+                self.trio_exit(leg, "early close today: selling 15 min before the bell")
+            self.st[leg + "_done"] = True; self.st[leg + "_stop"] = True
+        self.st["early_done"] = True; self.save()
+
     # -- main loop
     def run(self, phase):
         d = self.d
         start_t, end_t = {"all": ((8, 50), (16, 5)), "morning": ((8, 50), (12, 34)),
                           "afternoon": ((12, 34), (16, 5))}[phase]
+        ch, cm = self.api.close_hm(d) if hasattr(self.api, "close_hm") else (16, 0)
+        self.cut = None
+        if (ch, cm) < (16, 0):
+            # bar index whose close is 15 min before the bell (13:00 -> bar 38, the 12:40-12:45 bar)
+            self.cut = (ch * 60 + cm - 15 - 570) // 5 - 1
+            log.info("EARLY CLOSE today at %d:%02d ET: everything is sold after bar %d, no fade", ch, cm, self.cut)
+            if phase == "afternoon":
+                log.info("early close: the morning run handles the whole day"); return
+            end_t = (ch, cm + 10) if cm + 10 < 60 else (ch + 1, cm + 10 - 60)
         if et_now() > at(d, *end_t):
             log.info("phase %s already over", phase); return
         while et_now() < at(d, *start_t): time.sleep(20)
@@ -948,7 +978,7 @@ class Bot:
                     self.settle(closes[77]); break
             nxt = now.replace(second=0, microsecond=0) + timedelta(minutes=5 - now.minute % 5)
             time.sleep(max(5, (nxt - et_now()).total_seconds() + 12))
-        if phase != "morning" and not self.st.get("settled") and self.day.rth:
+        if (phase != "morning" or self.cut is not None) and not self.st.get("settled") and self.day.rth:
             log.warning("no 4:00 PM bar yet, recording expirations from the last bar")
             self.settle(self.day.rth[max(self.day.rth)]["c"])
         log.info("phase %s finished", phase)
@@ -957,6 +987,8 @@ class Bot:
         if last < 0: return
         b = self.day.rth[last]
         log.info("bar %s close %.2f", b["t"].strftime("%H:%M"), b["c"])
+        if self.cut is not None and last >= self.cut:
+            self.early_close_exit(last); return
         if TRIO: self.trio_step(last)
         if RE_LEGS: self.re_step(last)
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
