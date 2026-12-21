@@ -83,7 +83,7 @@ RE_MAX, RE_EXIT = 4, 48                              # max trades per range; sel
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
-DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # TEST: no new trades after this loss on the day (0 = off)
+DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # 5-Leg Safe: no new trades once closed trades lose this share of start-of-day equity (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
@@ -510,7 +510,7 @@ class Bot:
             elif tag.endswith("out") and tag[:-3] in OR_LEGS and self.st.get(tag[:-3]):
                 self.st[tag[:-3]]["open"] = False
         self.st["rebuilt"] = True
-        try:   # TEST daily stop: today's closed-trade P/L from the trade log the morning run saved
+        try:   # daily loss stop: today's closed-trade P/L from the trade log the morning run saved
             with open(os.path.join(LOGDIR, "trades.csv")) as f:
                 self.st["realized"] = sum(float(r["pnl"]) for r in csv.DictReader(f) if r["date"] == str(self.d))
         except Exception:

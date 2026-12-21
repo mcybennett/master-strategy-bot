@@ -32,6 +32,7 @@ jobs:
           APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
           APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
           DATA_FEED: ${{ vars.DATA_FEED || 'iex' }}
+          DAILY_STOP: ${{ vars.DAILY_STOP || '0.05' }}
         run: python master_bot.py --phase auto
       - name: Save the logs to the repository
         if: always()
