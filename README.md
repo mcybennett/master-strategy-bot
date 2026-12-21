@@ -2,7 +2,7 @@
 
 The bot trades the Master Strategy every weekday on an Alpaca **paper** account. It runs on GitHub Actions, so no computer needs to be on.
 
-## What it does each day (Pacific time): Momentum Trio (v7, from Dec 21 2026)
+## What it does each day (Pacific time): 5-leg strategy (v8, from Dec 21 2026)
 
 The bot trades **XSP** options (mini-SPX, 1/10 the size of SPX, cash-settled). Signals come from SPY's 5-minute chart. Each trade puts 10% of the start-of-day balance into premium, at most 25 contracts.
 
@@ -11,10 +11,12 @@ The bot trades **XSP** options (mini-SPX, 1/10 the size of SPX, cash-settled). S
 | Noise band | 7:00–9:30 AM: first 5-min close outside the day's open ± its usual move by that time (14-day average) | $7 in the money | SPY closes back inside the band or across VWAP, else 12:35 PM |
 | New day high | 7:35–10:30 AM: first close at a new day high above VWAP (or new low below VWAP) | $9 in the money | SPY closes back across VWAP, else held to the cash-settled close |
 | Late-day fade | 12:10 PM: SPY more than 0.3% from yesterday's close | $2 in the money, against the move | Held to the cash-settled close |
+| 15-min ORB re-entry | Range 6:30–6:45 AM. Close above/below it, until 9:30 AM | $9 in the money | Close back past the breakout line, else 10:30 AM. Re-enters after a close back inside the range, up to 4 times |
+| 30-min ORB re-entry | Range 6:30–7:00 AM. Close above/below it, until 10:30 AM | $9 in the money | Same as above |
 
 Orders are limit orders at the mid price, stepped up to 3 ticks, then given up (exits fall back to a market order).
 
-Backtest (real XSP-equivalent prices; buys at the first trade after the signal, 5¢ worse fills, $0.57 fees, 25-contract cap, 1 in 10 signals missed): $10k on Mar 7 2024 → median ~$419k by Dec 18 2026 over 12 random runs ($274k–$539k), almost flat in 2024, worst drop up to −51%. Picked from a search, so expect less live. ORB Duo (v6) is still in the code but switched off (`OR_LEGS = {}`).
+Backtest (real XSP-equivalent prices; buys at the first trade after the signal, 5¢ worse fills, $0.57 fees, 25-contract cap, 1 in 10 signals missed): $10k on Mar 7 2024 → median ~$1.07M by Dec 18 2026 over 12 random runs ($951k–$1.23M), ~$19k at end of 2024, worst drop up to −46%. The 3 Trio legs alone: median ~$419k. Picked from a search, so expect less live. ORB Duo (v6) is still in the code but switched off (`OR_LEGS = {}`).
 
 ## Files it writes (in `logs/`, saved to this repository after every run)
 
