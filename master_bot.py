@@ -113,6 +113,20 @@ def bar_index(t):
     return ((t.hour*60 + t.minute) - 570) // 5
 
 # ---------------------------------------------------------------- strategy (pure; shared by live and replay)
+
+def xsp_close(d):
+    """Today's XSP close (SPX / 10) from Yahoo; None if unavailable. Only used to log the settlement."""
+    try:
+        r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EXSP?range=1d&interval=1d",
+                         headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+        m = r.json()["chart"]["result"][0]["meta"]
+        t = datetime.fromtimestamp(m["regularMarketTime"], ET).date()
+        px = float(m["regularMarketPrice"])
+        return px if t == d and 100 < px < 5000 else None
+    except Exception as e:
+        log.warning("XSP close lookup failed: %s", e)
+        return None
+
 class Day:
     """Holds today's bars and works out the signals exactly as the backtest does."""
     def __init__(self, d):
@@ -880,6 +894,10 @@ class Bot:
     def settle(self, spy_close):
         """Record expiring spreads: cash-settled at the index close (estimated as SPY close x ratio)."""
         spot = spy_close * (self.st.get("ratio") or RATIO_FALLBACK)
+        real = xsp_close(self.d)
+        if real:
+            log.info("XSP official close %.2f (SPY x ratio estimate was %.2f)", real, spot)
+            spot = real
         pos = self.api.positions()
         orders = self.api.orders_today(self.d)
         for kind in ("fly", "cs"):
