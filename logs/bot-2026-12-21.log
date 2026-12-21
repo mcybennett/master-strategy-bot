@@ -55,3 +55,10 @@
 2026-12-21 12:25:12,285 bar 12:20 close 728.92
 2026-12-21 12:30:12,280 bar 12:25 close 729.36
 2026-12-21 12:35:12,000 phase morning finished
+2026-12-21 16:00:25,825 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'r15_n': 2, 'r15_armed': False, 'r15': {'symbol': 'XSP261221P00742000', 'qty': 1, 'fill': 9.31, 'open': False, 'up': False, 'k': -1, 'strike': 742.0}, 'nb_done': True, 'r30_n': 1, 'r30_armed': False, 'r30': {'symbol': 'XSP261221P00742000', 'qty': 1, 'fill': 9.66, 'open': False, 'up': False, 'k': -1, 'strike': 742.0}, 'nh_done': True, 'fd_done': True, 'fd': {'symbol': 'XSP261221P00737000', 'qty': 3, 'fill': 2.76, 'open': True, 'up': False, 'k': -1, 'strike': 737.0}, 'rebuilt': True}
+2026-12-21 16:00:25,874 start-of-day equity $10000.00 (paper)
+2026-12-21 16:00:26,587 history: 19 full days, previous close 727.32, noise band ready: True
+2026-12-21 16:00:26,669 bar 15:55 close 731.55
+2026-12-21 16:00:26,776 fd held to settlement: XSP ~733.74, strike 737, worth 3.26
+2026-12-21 16:00:26,776 TRADE XSP261221P00737000 XSP put (Late-day fade) settled buy x3 entry 2.76 exit 3.26 P/L $148.61
+2026-12-21 16:00:26,776 phase afternoon finished
