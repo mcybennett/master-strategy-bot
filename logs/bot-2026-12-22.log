@@ -115,3 +115,13 @@
 2026-12-22 16:00:12,543 fd held to settlement: XSP ~731.23, strike 728, worth 3.23
 2026-12-22 16:00:12,544 TRADE XSP261222C00728000 XSP call (Late-day fade) settled buy x3 entry 2.37 exit 3.23 P/L $258.00
 2026-12-22 16:00:12,545 phase afternoon finished
+2026-12-22 16:00:31,044 Telegram alerts: on
+2026-12-22 16:00:31,150 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'r15_n': 1, 'r15_armed': False, 'r15': {'symbol': 'XSP261222P00740000', 'qty': 1, 'fill': 10.15, 'open': False, 'up': False, 'k': -1, 'strike': 740.0}, 'nb_done': True, 'r30_n': 1, 'r30_armed': False, 'r30': {'symbol': 'XSP261222P00738000', 'qty': 1, 'fill': 10.1, 'open': False, 'up': False, 'k': -1, 'strike': 738.0}, 'fd_done': True, 'fd': {'symbol': 'XSP261222C00728000', 'qty': 3, 'fill': 2.37, 'open': True, 'up': True, 'k': -1, 'strike': 728.0}, 'rebuilt': True, 'realized': -257.0}
+2026-12-22 16:00:31,176 start-of-day equity $9036.81 (paper)
+2026-12-22 16:00:31,508 history: 20 full days, previous close 731.57, noise band ready: True
+2026-12-22 16:00:31,600 bar 15:55 close 728.62
+2026-12-22 16:00:31,601 nh: signal bar 22 was missed, skipping
+2026-12-22 16:00:31,693 XSP official close 731.16 (SPY x ratio estimate was 730.81)
+2026-12-22 16:00:31,745 fd held to settlement: XSP ~731.16, strike 728, worth 3.16
+2026-12-22 16:00:31,746 TRADE XSP261222C00728000 XSP call (Late-day fade) settled buy x3 entry 2.37 exit 3.16 P/L $237.00
+2026-12-22 16:00:31,753 phase afternoon finished
