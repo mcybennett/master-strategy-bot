@@ -84,6 +84,7 @@ SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
 DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # 5-Leg Safe: no new trades once closed trades lose this share of start-of-day equity (0 = off)
+ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.12"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
@@ -699,6 +700,9 @@ class Bot:
         if not q or q["mid"] < 0.05:
             log.info("%s: no usable quote for %s (XSP ~%.2f), skipping", leg, sym, X); self.save(); return
         qty = contracts(self.equity, cfg["pct"], q["mid"] * 100)
+        if qty < 1 and ONE_LOT_MAX and q["mid"] * 100 <= ONE_LOT_MAX * self.equity:
+            qty = 1
+            log.info("%s: 1 contract at %.2f is over %.0f%% but within %.0f%% of equity, buying 1", leg, q["mid"], cfg["pct"] * 100, ONE_LOT_MAX * 100)
         if qty < 1:
             log.info("%s: account too small for 1 contract at %.2f", leg, q["mid"]); self.save(); return
         log.info("%s (%s) signal: bar %d close %.2f, buying %d x %s (mid %.2f)", leg, cfg["name"], k, S, qty, sym, q["mid"])
