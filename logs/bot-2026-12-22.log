@@ -57,3 +57,61 @@
 2026-12-22 12:25:12,157 bar 12:20 close 725.15
 2026-12-22 12:30:12,208 bar 12:25 close 724.72
 2026-12-22 12:35:12,000 phase morning finished
+2026-12-22 12:35:29,550 Telegram alerts: on
+2026-12-22 12:35:29,715 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'r15_n': 1, 'r15_armed': False, 'r15': {'symbol': 'XSP261222P00740000', 'qty': 1, 'fill': 10.15, 'open': False, 'up': False, 'k': -1, 'strike': 740.0}, 'nb_done': True, 'rebuilt': True, 'realized': 0}
+2026-12-22 12:35:29,850 start-of-day equity $9036.81 (paper)
+2026-12-22 12:35:30,315 history: 20 full days, previous close 731.57, noise band ready: True
+2026-12-22 12:35:30,426 bar 12:30 close 724.97
+2026-12-22 12:35:30,426 nh: signal bar 22 was missed, skipping
+2026-12-22 12:35:30,526 r30: 1 contract at 10.10 is over 10% but within 12% of equity, buying 1
+2026-12-22 12:35:30,526 r30 (30-min ORB re-entry) signal: bar 36 close 724.97, buying 1 x XSP261222P00738000 (mid 10.10)
+2026-12-22 12:35:32,643 r30 filled 1 @ 10.10
+2026-12-22 12:40:12,213 bar 12:35 close 725.34
+2026-12-22 12:45:12,202 bar 12:40 close 725.88
+2026-12-22 12:50:12,325 bar 12:45 close 725.90
+2026-12-22 12:55:12,162 bar 12:50 close 725.94
+2026-12-22 13:00:12,179 bar 12:55 close 725.79
+2026-12-22 13:05:12,213 bar 13:00 close 726.36
+2026-12-22 13:10:12,302 bar 13:05 close 726.14
+2026-12-22 13:15:12,195 bar 13:10 close 726.30
+2026-12-22 13:20:12,437 bar 13:15 close 726.37
+2026-12-22 13:25:12,209 bar 13:20 close 726.72
+2026-12-22 13:25:12,284 r30 exit (SPY closed 726.72 back past the breakout line 726.55): selling 1 x XSP261222P00738000, bid 7.85 mid 8.20
+2026-12-22 13:25:55,414 TRADE XSP261222P00738000 XSP put (30-min ORB re-entry) buy x1 entry 10.10 exit 7.74 P/L $-236.00
+2026-12-22 13:30:12,245 bar 13:25 close 727.16
+2026-12-22 13:35:12,247 bar 13:30 close 727.17
+2026-12-22 13:40:12,257 bar 13:35 close 727.59
+2026-12-22 13:45:12,183 bar 13:40 close 728.37
+2026-12-22 13:50:12,274 bar 13:45 close 728.31
+2026-12-22 13:55:12,158 bar 13:50 close 728.28
+2026-12-22 14:00:12,205 bar 13:55 close 728.23
+2026-12-22 14:05:12,156 bar 14:00 close 727.97
+2026-12-22 14:10:12,184 bar 14:05 close 727.83
+2026-12-22 14:15:12,211 bar 14:10 close 727.61
+2026-12-22 14:20:12,157 bar 14:15 close 727.27
+2026-12-22 14:25:12,169 bar 14:20 close 727.46
+2026-12-22 14:30:12,172 bar 14:25 close 727.17
+2026-12-22 14:35:12,163 bar 14:30 close 727.46
+2026-12-22 14:40:12,195 bar 14:35 close 727.60
+2026-12-22 14:45:12,238 bar 14:40 close 727.65
+2026-12-22 14:50:12,174 bar 14:45 close 727.48
+2026-12-22 14:55:12,190 bar 14:50 close 727.33
+2026-12-22 15:00:12,235 bar 14:55 close 727.25
+2026-12-22 15:05:12,182 bar 15:00 close 727.29
+2026-12-22 15:10:12,160 bar 15:05 close 727.06
+2026-12-22 15:10:12,225 fd (Late-day fade) signal: bar 67 close 727.06, buying 3 x XSP261222C00728000 (mid 2.41)
+2026-12-22 15:10:14,475 fd filled 3 @ 2.37
+2026-12-22 15:15:12,253 bar 15:10 close 726.86
+2026-12-22 15:20:12,173 bar 15:15 close 726.99
+2026-12-22 15:25:12,212 bar 15:20 close 727.25
+2026-12-22 15:30:12,192 bar 15:25 close 727.61
+2026-12-22 15:35:12,155 bar 15:30 close 727.81
+2026-12-22 15:40:12,293 bar 15:35 close 727.88
+2026-12-22 15:45:12,213 bar 15:40 close 728.04
+2026-12-22 15:50:14,203 bar 15:45 close 728.01
+2026-12-22 15:55:20,249 bar 15:50 close 728.09
+2026-12-22 16:00:12,189 bar 15:55 close 728.62
+2026-12-22 16:00:12,372 XSP official close 731.23 (SPY x ratio estimate was 732.37)
+2026-12-22 16:00:12,543 fd held to settlement: XSP ~731.23, strike 728, worth 3.23
+2026-12-22 16:00:12,544 TRADE XSP261222C00728000 XSP call (Late-day fade) settled buy x3 entry 2.37 exit 3.23 P/L $258.00
+2026-12-22 16:00:12,545 phase afternoon finished
