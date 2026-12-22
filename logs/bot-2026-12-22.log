@@ -1,0 +1,59 @@
+2026-12-22 08:36:32,508 Telegram alerts: on
+2026-12-22 08:50:12,752 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'rebuilt': True, 'realized': 0}
+2026-12-22 08:50:12,798 start-of-day equity $9036.81 (paper)
+2026-12-22 08:50:13,243 history: 20 full days, previous close 731.57, noise band ready: True
+2026-12-22 09:35:12,169 bar 09:30 close 727.48
+2026-12-22 09:40:12,166 bar 09:35 close 727.59
+2026-12-22 09:45:12,164 bar 09:40 close 727.87
+2026-12-22 09:50:12,153 bar 09:45 close 727.27
+2026-12-22 09:55:12,482 bar 09:50 close 726.84
+2026-12-22 09:55:12,563 r15: 1 contract at 10.10 is over 10% but within 12% of equity, buying 1
+2026-12-22 09:55:12,563 r15 (15-min ORB re-entry) signal: bar 4 close 726.84, buying 1 x XSP261222P00740000 (mid 10.10)
+2026-12-22 09:55:58,752 r15 filled 1 @ 10.15
+2026-12-22 10:00:12,405 bar 09:55 close 727.17
+2026-12-22 10:00:12,499 r15 exit (SPY closed 727.17 back past the breakout line 727.03): selling 1 x XSP261222P00740000, bid 7.90 mid 8.98
+2026-12-22 10:00:16,644 TRADE XSP261222P00740000 XSP put (15-min ORB re-entry) buy x1 entry 10.15 exit 9.12 P/L $-103.00
+2026-12-22 10:05:12,177 bar 10:00 close 726.27
+2026-12-22 10:05:12,310 nb (Noise band) signal: bar 6 close 726.27, buying 1 x XSP261222P00737000 (mid 7.47)
+2026-12-22 10:06:03,985 nb filled 1 @ 7.57
+2026-12-22 10:06:04,138 r30: 1 contract at 9.48 is over 10% but within 12% of equity, buying 1
+2026-12-22 10:06:04,138 r30 (30-min ORB re-entry) signal: bar 6 close 726.27, buying 1 x XSP261222P00739000 (mid 9.48)
+2026-12-22 10:07:32,605 r30: no fill, skipped for today
+2026-12-22 10:10:12,155 bar 10:05 close 726.02
+2026-12-22 10:15:12,208 bar 10:10 close 726.90
+2026-12-22 10:15:12,320 nb exit (SPY closed 726.90 back inside the band/VWAP): selling 1 x XSP261222P00737000, bid 6.60 mid 6.67
+2026-12-22 10:15:59,202 TRADE XSP261222P00737000 XSP put (Noise band) buy x1 entry 7.57 exit 6.03 P/L $-154.00
+2026-12-22 10:20:12,227 bar 10:15 close 728.15
+2026-12-22 10:25:12,300 bar 10:20 close 728.29
+2026-12-22 10:30:12,162 bar 10:25 close 728.60
+2026-12-22 10:35:12,242 bar 10:30 close 727.88
+2026-12-22 10:40:12,147 bar 10:35 close 727.97
+2026-12-22 10:45:12,308 bar 10:40 close 727.64
+2026-12-22 10:50:12,230 bar 10:45 close 728.04
+2026-12-22 10:55:12,164 bar 10:50 close 727.52
+2026-12-22 11:00:12,168 bar 10:55 close 727.11
+2026-12-22 11:05:12,233 bar 11:00 close 727.28
+2026-12-22 11:10:12,207 bar 11:05 close 726.92
+2026-12-22 11:10:12,292 r15: 1 contract at 9.75 is over 10% but within 12% of equity, buying 1
+2026-12-22 11:10:12,293 r15 (15-min ORB re-entry) signal: bar 19 close 726.92, buying 1 x XSP261222P00740000 (mid 9.75)
+2026-12-22 11:11:41,578 r15: no fill, skipped for today
+2026-12-22 11:15:12,162 bar 11:10 close 726.81
+2026-12-22 11:20:12,354 bar 11:15 close 726.40
+2026-12-22 11:25:12,173 bar 11:20 close 725.77
+2026-12-22 11:25:12,262 nh: 1 contract at 9.85 is over 10% but within 12% of equity, buying 1
+2026-12-22 11:25:12,262 nh (New day high) signal: bar 22 close 725.77, buying 1 x XSP261222P00739000 (mid 9.85)
+2026-12-22 11:26:40,267 nh: no fill, skipped for today
+2026-12-22 11:30:12,207 bar 11:25 close 726.32
+2026-12-22 11:35:12,164 bar 11:30 close 726.36
+2026-12-22 11:40:12,169 bar 11:35 close 726.72
+2026-12-22 11:45:12,183 bar 11:40 close 726.74
+2026-12-22 11:50:12,192 bar 11:45 close 726.75
+2026-12-22 11:55:12,168 bar 11:50 close 726.84
+2026-12-22 12:00:12,245 bar 11:55 close 726.63
+2026-12-22 12:05:12,189 bar 12:00 close 725.41
+2026-12-22 12:10:12,151 bar 12:05 close 725.69
+2026-12-22 12:15:12,168 bar 12:10 close 725.63
+2026-12-22 12:20:12,139 bar 12:15 close 725.15
+2026-12-22 12:25:12,157 bar 12:20 close 725.15
+2026-12-22 12:30:12,208 bar 12:25 close 724.72
+2026-12-22 12:35:12,000 phase morning finished
