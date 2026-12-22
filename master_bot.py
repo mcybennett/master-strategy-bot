@@ -61,6 +61,7 @@ import os, sys, math, json, time, argparse, logging, csv
 from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
+from telegram_alerts import Alerts
 
 ET = ZoneInfo("America/New_York")
 ROOT = "XSP"
@@ -444,6 +445,8 @@ class Bot:
                    "ratio": None, "o15": None, "o30": None, "o15_done": False, "o30_done": False}
         self.equity = None
         self.cut = None
+        self.alerts = Alerts(enabled=not getattr(api, "dry", False))
+        log.info("Telegram alerts: %s", "on" if self.alerts.on else "off")
 
     # -- XSP price from SPY: ratio from put-call parity on XSP quotes (call - put + strike)
     def ratio(self, spy):
@@ -532,6 +535,30 @@ class Bot:
             pass
         log.info("state rebuilt from Alpaca orders: %s", self.st)
 
+    # -- Telegram alerts (queued; must never raise into the trading code)
+    def alert(self, make_text):
+        try:
+            acct = "paper" if "paper" in getattr(self.api, "base", "paper") else "LIVE"
+            now = datetime.now(ZoneInfo("America/Los_Angeles"))
+            self.alerts.send(f"{make_text()}\n{now:%-I:%M %p} PT, {acct} account")
+        except Exception as e:
+            log.warning("Telegram alert skipped (%s)", type(e).__name__)
+
+    def entry_text(self, trade, action, qty, fill):
+        leg, _, sym = trade.partition(" ")
+        if action != "buy":
+            return f"🔵 OPENED {qty} x {trade}\nCredit ${fill:.2f} each"
+        cfg = TRIO.get(leg) or RE_LEGS.get(leg) or {}
+        what = f"XSP {int(sym[-8:]) / 1000:g} {'call' if sym[-9] == 'C' else 'put'}"
+        return f"🔵 BOUGHT {qty} x {what}\n{cfg.get('name', leg)}\nPaid ${fill:.2f} each (${fill * 100 * qty:,.0f} total)"
+
+    def exit_text(self, symbol, qty, entry, exit_, pnl):
+        name = symbol
+        if len(symbol) > 18 and symbol[9] in "CP" and symbol[10:18].isdigit():   # option code -> plain strike
+            name = f"XSP {int(symbol[10:18]) / 1000:g} " + symbol[18:].replace("XSP ", "", 1).strip()
+        return (f"{'🟢' if pnl >= 0 else '🔴'} CLOSED {qty} x {name}\n${entry:.2f} → ${exit_:.2f}\n"
+                f"P/L {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} before fees")
+
     # -- trade log in the dashboard's format
     def record(self, symbol, side, qty, entry, exit_, pnl):
         fn = os.path.join(LOGDIR, "trades.csv")
@@ -542,6 +569,7 @@ class Bot:
             w.writerow([self.d, symbol, side, qty, round(entry, 2), round(exit_, 2), round(pnl, 2)])
         self.st["realized"] = self.st.get("realized", 0.0) + pnl
         log.info("TRADE %s %s x%d entry %.2f exit %.2f P/L $%.2f", symbol, side, qty, entry, exit_, pnl)
+        self.alert(lambda: self.exit_text(symbol, qty, entry, exit_, pnl))
 
     def fill_log(self, trade, action, qty, mid, fill):
         fn = os.path.join(LOGDIR, "fills.csv")
@@ -551,6 +579,8 @@ class Bot:
             if new: w.writerow(["time_et", "trade", "action", "qty", "mid_at_order", "fill", "worse_than_mid"])
             worse = None if mid is None or fill is None else round((fill - mid) if action in ("buy", "close") else (mid - fill), 3)
             w.writerow([et_now().strftime("%Y-%m-%d %H:%M:%S"), trade, action, qty, mid, None if fill is None else round(fill, 3), worse])
+        if action in ("buy", "open (credit)"):   # closes are announced by record(), with the P/L
+            self.alert(lambda: self.entry_text(trade, action, qty, fill))
 
     # -- ORB
     def orb_entry(self, sig):

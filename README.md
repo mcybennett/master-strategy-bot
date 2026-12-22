@@ -41,6 +41,16 @@ Backtest (real XSP-equivalent prices; buys at the first trade after the signal, 
 
 From then on it starts by itself every weekday.
 
+## Telegram alerts (optional)
+
+The bot messages you when it opens a trade and when that trade closes, with the profit or loss. Alerts are off until both secrets below exist. If Telegram is slow or down, trading carries on and the log notes the missed alert.
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and follow the prompts. It gives you a token. Keep it private.
+2. Open your new bot's chat and tap **Start**. A bot can't message you until you do.
+3. Get your numeric chat ID (for example from **@userinfobot**).
+4. In **Settings → Secrets and variables → Actions**, add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`.
+5. **Actions → Telegram test → Run workflow** sends you a test message. It never places a trade.
+
 ## Market data: free vs. paid
 
 - **Free (default):** Alpaca's free plan only shows live prices from the IEX exchange, which has almost no premarket trading. The full SPY prices are held back 15 minutes. So on the free plan the bot only knows the 6:00–6:30 AM range at **6:45 AM**, and enters ORB trades that broke out earlier at the 6:45–6:50 AM price instead of the signal price. The 11 AM trades are not affected.
