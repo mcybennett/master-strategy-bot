@@ -141,7 +141,12 @@ def test_night_size_is_capped_for_the_15_percent_limit():
     assert triple == 0 and single * 1 <= 1.9
 
 
-def test_night_size():
+def test_karl_night_is_flat():
+    assert nd.night_size([0.05, -0.05] * 10)[0] == nd.night_size([0.001, -0.001] * 10)[0] == 1.95 * 0.97
+
+
+def test_night_size(monkeypatch):
+    monkeypatch.setattr(nd, "NIGHT_FLAT", False)
     swing = lambda x: [x, -x] * 10
     assert nd.night_size(swing(0.05))[1] == 0 and nd.night_size(swing(0.05))[0] < 0.7
     for x in (0.001, 0.012, 0.015, 0.018, 0.03):

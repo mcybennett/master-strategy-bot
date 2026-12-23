@@ -41,6 +41,7 @@ FUNDS = {DAY_FUND, NIGHT_1X, NIGHT_3X}
 NIGHT_RISK = 0.035                 # wanted swing of the balance in a usual night
 NIGHT_MAX = float(os.environ.get("ND_NIGHT_MAX", "1.95"))  # most chip exposure, times the balance (was 3.2). 1.95 x 0.97 cushion = 1.89x, all SMH:
                                    # keeps the worst night of Mar 2024-Dec 2026 under a 15% loss (Murray, Dec 23 2026)
+NIGHT_FLAT = os.environ.get("ND_NIGHT_FLAT", "1") == "1"   # KARL: hold NIGHT_MAX every uptrend night (backtest ~$372k)
 NIGHT_GAPS = 20                    # nights used to measure the usual swing
 BARS = 78                          # 5-minute bars in a full day
 CHECKS = list(range(5, 72, 6))     # bar index whose close is a half-hour check: 10:00 ... 15:30 ET
@@ -94,7 +95,10 @@ def night_size(gaps):
     """
     if len(gaps) < NIGHT_GAPS:
         raise RuntimeError(f"only {len(gaps)} overnight gaps")
-    exposure = min(NIGHT_RISK / statistics.stdev(gaps[-NIGHT_GAPS:]), NIGHT_MAX)
+    if NIGHT_FLAT:   # KARL (Dec 23 2026): same size every night, NIGHT_MAX x the balance
+        exposure = NIGHT_MAX
+    else:
+        exposure = min(NIGHT_RISK / statistics.stdev(gaps[-NIGHT_GAPS:]), NIGHT_MAX)
     triple = max((exposure - 2) / 1.5, 0)
     single = exposure if exposure <= 2 else 2 - 1.5 * triple
     return single * CUSHION, triple * CUSHION
