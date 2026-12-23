@@ -70,7 +70,8 @@ def ids(api, end):
 def test_quiet_day_only_buys_the_night(make):
     api = make()
     run(api)
-    assert ids(api, "-open") == [f"nd-{TODAY:%Y%m%d}-night-SMH-open", f"nd-{TODAY:%Y%m%d}-night-SOXL-open"]
+    # nights are capped at 1.95x (Dec 23 2026), so the hold is SMH only
+    assert ids(api, "-open") == [f"nd-{TODAY:%Y%m%d}-night-SMH-open"]
 
 
 def test_downtrend_stays_in_cash(make):
@@ -98,11 +99,11 @@ def test_reversal_flips_to_a_short_that_makes_money(make):
 def test_night_is_sold_at_the_open(make):
     api = make()
     run(api)
-    assert api.pos.get("SOXL") and api.pos.get("SMH")
+    assert api.pos.get("SMH") and not api.pos.get("SOXL")
     api.clock = nd.at(TOMORROW, 7, 40)
     run(api, TOMORROW)
     sells = [o for o in api.book if "-close" in o["client_order_id"]]
-    assert len(sells) == 2
+    assert len(sells) == 1
     assert all(o["time_in_force"] == "opg" and nd.parse(o["filled_at"]).hour == 9 for o in sells)
 
 
@@ -133,6 +134,11 @@ def test_a_refused_size_is_tried_smaller(make):
     api.refuse_above = 180
     run(api)
     assert len(ids(api, "-open")) == 2 and all(int(o["qty"]) <= 180 for o in api.book)
+
+
+def test_night_size_is_capped_for_the_15_percent_limit():
+    single, triple = nd.night_size([0.001, -0.001] * 10)
+    assert triple == 0 and single * 1 <= 1.9
 
 
 def test_night_size():

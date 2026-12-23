@@ -2,7 +2,7 @@
 
 Night: if SMH is above its 200-day average near the close, hold chips overnight: buy at 12:55 PM PT
        and sell at the next open. The size depends on how wild recent nights were: up to 2x the
-       balance in SMH, and above that part of the SMH is swapped for SOXL (3x), up to 3.2x in all.
+       balance in SMH, and above that part of the SMH is swapped for SOXL (3x), up to NIGHT_MAX in all (1.95x since Dec 23 2026, so in practice SMH only).
 Day:   every half hour (7:00 AM to 12:00 PM PT) look at QQQ. If the price is outside its usual
        range for that time of day (14-day average move) and on the same side of VWAP, buy it (up)
        or short it (down) with 1x the balance. A second unit of the same size uses 1.5x the usual
@@ -39,7 +39,8 @@ TREND_FUND, TREND_DAYS = "SMH", 200
 NIGHT_1X, NIGHT_3X = "SMH", "SOXL"
 FUNDS = {DAY_FUND, NIGHT_1X, NIGHT_3X}
 NIGHT_RISK = 0.035                 # wanted swing of the balance in a usual night
-NIGHT_MAX = 3.2                    # most chip exposure, times the balance
+NIGHT_MAX = float(os.environ.get("ND_NIGHT_MAX", "1.95"))  # most chip exposure, times the balance (was 3.2). 1.95 x 0.97 cushion = 1.89x, all SMH:
+                                   # keeps the worst night of Mar 2024-Dec 2026 under a 15% loss (Murray, Dec 23 2026)
 NIGHT_GAPS = 20                    # nights used to measure the usual swing
 BARS = 78                          # 5-minute bars in a full day
 CHECKS = list(range(5, 72, 6))     # bar index whose close is a half-hour check: 10:00 ... 15:30 ET

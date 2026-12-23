@@ -73,8 +73,8 @@ OR_LEGS = {}   # v6 ORB Duo legs, off in v7. Were: {"o15": dict(nb=3, pct=0.20),
 # Alpaca sells SPY 0DTE at ~3:45 ET, which kills the fade; the 30-min ORB was ~flat).
 # Shares the account with the Night & Day v2 bot (QQQ/SMH/SOXL shares), so each leg is 5% of the
 # start-of-day balance (combined backtest: Night & Day v2 + Trio at 5%, 1 contract allowed up to 10%).
-TRIO = {"nb": dict(pct=0.05, itm=7, name="Noise band"),
-        "nh": dict(pct=0.05, itm=9, name="New day high")}
+TRIO = {"nb": dict(pct=0.075, itm=7, name="Noise band"),
+        "nh": dict(pct=0.075, itm=9, name="New day high")}
 NH_EXIT = 74   # SPY: sell the new-day-high leg after the bar closing 15:40 ET, before Alpaca's ~15:45 sell-out
 NB_MULT, NB_FIRST, NB_END, NB_EXIT = 1.0, 5, 36, 73   # signal bars 5..35; sell after bar 72 (15:35 ET)
 NH_FIRST, NH_END = 12, 48                            # signal bars 12..47
@@ -82,13 +82,13 @@ FD_BAR, FD_THR = 67, 0.003                           # bar closing 15:10 ET
 # v8: ORB re-entry legs (on top of the Trio). Range = first nb bars. A close outside buys $9 ITM;
 # sold on a close back past the breakout line, else after the bar closing 13:30 ET. After an exit,
 # a new trade needs a close back inside the range first. Up to 4 trades a day per range.
-RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.05, itm=9, name="15-min ORB re-entry")}
+RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.075, itm=9, name="15-min ORB re-entry")}
 RE_MAX, RE_EXIT = 4, 48                              # max trades per range; sell after bar 47
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
 DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # 5-Leg Safe: no new trades once closed trades lose this share of start-of-day equity (0 = off)
-ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.10"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
+ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.125"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
