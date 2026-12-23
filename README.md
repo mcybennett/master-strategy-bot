@@ -1,6 +1,6 @@
 # One paper account, two bots (from Dec 23 2026)
 
-Strategy name: **KARL**, 20% version (Murray, Dec 23 2026). Backtest $10k Mar 7 2024 → median ~$478k by Dec 18 2026 ($298k–$581k), worst drop ~−42 to −46%. (15% version with 1.95: ~$372k, −38%.)
+Strategy name: **KARP** (KARL with a 20% limit; Murray, Dec 23 2026). Backtest $10k Mar 7 2024 → median ~$478k by Dec 18 2026 ($298k–$581k), worst drop ~−42 to −46%. (15% version with 1.95: ~$372k, −38%.)
 
 | Bot | File / workflow | Trades | Order ids |
 |---|---|---|---|
