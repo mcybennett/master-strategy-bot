@@ -64,28 +64,31 @@ import requests
 from telegram_alerts import Alerts
 
 ET = ZoneInfo("America/New_York")
-ROOT = "XSP"
+ROOT = os.environ.get("OPT_ROOT", "SPY")   # v10 (Dec 23 2026): SPY Trio on SPY 0DTE options (was XSP)
 PCT = {"orb": 0.20, "fly": 0.05, "cs": 0.05}
 # v6 ORB Duo: two opening-range breakouts; each leg = (range bars, share of balance)
 OR_LEGS = {}   # v6 ORB Duo legs, off in v7. Were: {"o15": dict(nb=3, pct=0.20), "o30": dict(nb=6, pct=0.20)}
 # v7 Momentum Trio
-TRIO = {"nb": dict(pct=0.10, itm=7, name="Noise band"),
-        "nh": dict(pct=0.10, itm=9, name="New day high"),
-        "fd": dict(pct=0.10, itm=2, name="Late-day fade")}
+# v10 SPY Trio: noise band + new day high + 15-min ORB re-entry (late fade and 30-min ORB off:
+# Alpaca sells SPY 0DTE at ~3:45 ET, which kills the fade; the 30-min ORB was ~flat).
+# Shares the account with the Night & Day v2 bot (QQQ/SMH/SOXL shares), so each leg is 5% of the
+# start-of-day balance (combined backtest: Night & Day v2 + Trio at 5%, 1 contract allowed up to 10%).
+TRIO = {"nb": dict(pct=0.05, itm=7, name="Noise band"),
+        "nh": dict(pct=0.05, itm=9, name="New day high")}
+NH_EXIT = 74   # SPY: sell the new-day-high leg after the bar closing 15:40 ET, before Alpaca's ~15:45 sell-out
 NB_MULT, NB_FIRST, NB_END, NB_EXIT = 1.0, 5, 36, 73   # signal bars 5..35; sell after bar 72 (15:35 ET)
 NH_FIRST, NH_END = 12, 48                            # signal bars 12..47
 FD_BAR, FD_THR = 67, 0.003                           # bar closing 15:10 ET
 # v8: ORB re-entry legs (on top of the Trio). Range = first nb bars. A close outside buys $9 ITM;
 # sold on a close back past the breakout line, else after the bar closing 13:30 ET. After an exit,
 # a new trade needs a close back inside the range first. Up to 4 trades a day per range.
-RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.10, itm=9, name="15-min ORB re-entry"),
-           "r30": dict(nb=6, sig_end=48, pct=0.10, itm=9, name="30-min ORB re-entry")}
+RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.05, itm=9, name="15-min ORB re-entry")}
 RE_MAX, RE_EXIT = 4, 48                              # max trades per range; sell after bar 47
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
 DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # 5-Leg Safe: no new trades once closed trades lose this share of start-of-day equity (0 = off)
-ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.12"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
+ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.10"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
@@ -94,7 +97,7 @@ WIDTH = 5
 ORB_OPT_STOP = None   # v5: no option stop on the ORB
 SPREAD_STOP = None    # v5: spreads held to settlement
 SLIP = 0.02          # backtest slippage per leg (replay only)
-EOD_CLOSE = (15, 45)  # ET, ORB exit
+EOD_CLOSE = (15, 42)  # ET, sell anything still open (SPY: before Alpaca's ~15:45 sell-out)
 SETTLE_T = (16, 0)    # ET, record expiring spreads
 LOGDIR = os.environ.get("BOT_LOG_DIR", "logs")
 
@@ -116,18 +119,59 @@ def bar_index(t):
 
 # ---------------------------------------------------------------- strategy (pure; shared by live and replay)
 
-def xsp_close(d):
-    """Today's XSP close (SPX / 10) from Yahoo; None if unavailable. Only used to log the settlement."""
+def xsp_close(d, close_hm=(16, 0), wait_min=20):
+    """Today's official XSP close (SPX / 10) from Yahoo; None if unavailable. Only used to log the
+    settlement. Right at 4:00 PM Yahoo still shows the last trade before the bell (Dec 22: 731.23 and
+    731.16 vs the official 731.81), so wait until its quote time is at or after the close and two reads
+    a minute apart agree, for up to wait_min minutes."""
+    last, stop = None, time.time() + wait_min * 60
+    while True:
+        px = None
+        try:
+            r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EXSP?range=1d&interval=1d",
+                             headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+            m = r.json()["chart"]["result"][0]["meta"]
+            t = datetime.fromtimestamp(m["regularMarketTime"], ET)
+            p = float(m["regularMarketPrice"])
+            if t.date() == d and 100 < p < 5000 and (t.hour, t.minute) >= close_hm:
+                px = p
+        except Exception as e:
+            log.warning("XSP close lookup failed: %s", e)
+        if px is not None and last is not None and abs(px - last) < 0.005:
+            return px
+        last = px
+        if time.time() > stop:
+            log.warning("no settled XSP close after %d min%s", wait_min, "" if px is None else f", using {px:.2f}")
+            return px
+        time.sleep(60)
+
+def alpaca_realized(orders, pos, d):
+    """Closed-trade P/L today (before fees) from the bot's own filled orders: for every option the bot
+    bought and has fully sold again, sell proceeds minus buy cost. None if the orders can't be read."""
     try:
-        r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EXSP?range=1d&interval=1d",
-                         headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
-        m = r.json()["chart"]["result"][0]["meta"]
-        t = datetime.fromtimestamp(m["regularMarketTime"], ET).date()
-        px = float(m["regularMarketPrice"])
-        return px if t == d and 100 < px < 5000 else None
+        cash, net = {}, {}
+        for o in orders:
+            if not o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-"): continue
+            for l in ([o] if not o.get("legs") else o["legs"]):
+                q = float(l.get("filled_qty") or 0)
+                if not q or not l.get("symbol"): continue
+                px = float(l.get("filled_avg_price") or 0)
+                sg = 1 if l["side"] == "sell" else -1
+                cash[l["symbol"]] = cash.get(l["symbol"], 0.0) + sg * q * px * 100
+                net[l["symbol"]] = net.get(l["symbol"], 0.0) - sg * q
+        return round(sum(c for s, c in cash.items() if abs(net[s]) < 1e-9 and s not in pos), 2)
     except Exception as e:
-        log.warning("XSP close lookup failed: %s", e)
+        log.warning("could not work out today's P/L from Alpaca orders: %s", e)
         return None
+
+def settled_today(d):
+    """Option symbols already written to the trade log as settled today."""
+    try:
+        with open(os.path.join(LOGDIR, "trades.csv")) as f:
+            return {r["symbol"].split(" ")[0] for r in csv.DictReader(f)
+                    if r["date"] == str(d) and "settled" in r["symbol"]}
+    except Exception:
+        return set()
 
 class Day:
     """Holds today's bars and works out the signals exactly as the backtest does."""
@@ -263,7 +307,7 @@ def orb_strike(up, X):
 def tick(px, up):
     """XSP options trade in $0.05 steps at $3 and above, $0.01 below."""
     if px is None: return None
-    if px < 3: return round(px, 2)
+    if ROOT == "SPY" or px < 3: return round(px, 2)   # SPY options trade in pennies at every price
     f = math.ceil if up else math.floor
     return round(f(round(px / 0.05, 6)) * 0.05, 2)
 
@@ -450,6 +494,7 @@ class Bot:
 
     # -- XSP price from SPY: ratio from put-call parity on XSP quotes (call - put + strike)
     def ratio(self, spy):
+        if ROOT == "SPY": return 1.0
         base = self.st.get("ratio") or RATIO_FALLBACK
         k0 = round(spy * base)
         syms = []
@@ -480,7 +525,21 @@ class Bot:
             self.st.update(json.load(open(self.state_file))); log.info("state restored from file")
             return
         pos = self.api.positions()
-        for o in self.api.orders_today(self.d):
+        orders = self.api.orders_today(self.d)
+        tries = {}
+        for o in orders:
+            cid = o.get("client_order_id", "")
+            if not cid.startswith(f"ms{self.d:%y%m%d}-"): continue
+            g = cid.rsplit("-", 1)[0]; t = tries.setdefault(g, [cid.split("-")[1], 0, True])
+            t[1] += float(o.get("filled_qty") or 0)
+            t[2] = t[2] and o.get("status") in ("filled", "canceled", "expired", "rejected")
+        for tag, fq, final in tries.values():
+            if tag.endswith("in") and not fq and final:
+                leg = tag[:-2]
+                if leg in TRIO: self.st[leg + "_done"] = True
+                if leg in RE_LEGS: self.st[leg + "_stop"] = True
+                if leg in TRIO or leg in RE_LEGS: log.info("%s: an earlier run's entry got no fill, done for today", leg)
+        for o in orders:
             cid = o.get("client_order_id", "")
             if not cid.startswith(f"ms{self.d:%y%m%d}-"): continue
             tag = cid.split("-")[1]
@@ -528,11 +587,23 @@ class Bot:
             elif tag.endswith("out") and tag[:-3] in OR_LEGS and self.st.get(tag[:-3]):
                 self.st[tag[:-3]]["open"] = False
         self.st["rebuilt"] = True
-        try:   # daily loss stop: today's closed-trade P/L from the trade log the morning run saved
+        # daily loss stop: today's closed-trade P/L. Worked out from Alpaca's own fills, because the
+        # trade log in this checkout can be older than the morning run's (a queued run checks out the
+        # commit from when it was triggered). The log is only a fallback, and the lower of the two wins.
+        al = alpaca_realized(orders, pos, self.d)
+        logged = None
+        try:
             with open(os.path.join(LOGDIR, "trades.csv")) as f:
-                self.st["realized"] = sum(float(r["pnl"]) for r in csv.DictReader(f) if r["date"] == str(self.d))
+                logged = sum(float(r["pnl"]) for r in csv.DictReader(f)
+                             if r["date"] == str(self.d) and "settled" not in r["symbol"])
         except Exception:
             pass
+        vals = [v for v in (al, logged) if v is not None]
+        self.st["realized"] = min(vals) if vals else 0.0
+        log.info("closed trades today: %.2f from Alpaca fills, %s from the trade log",
+                 al if al is not None else float("nan"), "none" if logged is None else f"{logged:.2f}")
+        # a run that starts after the close must not settle legs another run already settled
+        self.st["already_settled"] = sorted(settled_today(self.d))
         log.info("state rebuilt from Alpaca orders: %s", self.st)
 
     # -- Telegram alerts (queued; must never raise into the trading code)
@@ -549,13 +620,13 @@ class Bot:
         if action != "buy":
             return f"🔵 OPENED {qty} x {trade}\nCredit ${fill:.2f} each"
         cfg = TRIO.get(leg) or RE_LEGS.get(leg) or {}
-        what = f"XSP {int(sym[-8:]) / 1000:g} {'call' if sym[-9] == 'C' else 'put'}"
+        what = f"{ROOT} {int(sym[-8:]) / 1000:g} {'call' if sym[-9] == 'C' else 'put'}"
         return f"🔵 BOUGHT {qty} x {what}\n{cfg.get('name', leg)}\nPaid ${fill:.2f} each (${fill * 100 * qty:,.0f} total)"
 
     def exit_text(self, symbol, qty, entry, exit_, pnl):
         name = symbol
         if len(symbol) > 18 and symbol[9] in "CP" and symbol[10:18].isdigit():   # option code -> plain strike
-            name = f"XSP {int(symbol[10:18]) / 1000:g} " + symbol[18:].replace("XSP ", "", 1).strip()
+            name = f"{symbol[:3]} {int(symbol[10:18]) / 1000:g} " + symbol[18:].replace(symbol[:3] + " ", "", 1).strip()
         return (f"{'🟢' if pnl >= 0 else '🔴'} CLOSED {qty} x {name}\n${entry:.2f} → ${exit_:.2f}\n"
                 f"P/L {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f} before fees")
 
@@ -658,7 +729,7 @@ class Bot:
         held = [self.st[l]["symbol"] for l in OR_LEGS if self.st.get(l) and self.st[l].get("open")]
         q = self.api.quotes([sym]).get(sym)
         if not q or q["mid"] < 0.05:
-            log.info("%s: no usable quote for %s (XSP ~%.2f), skipping", leg, sym, X); self.save(); return
+            log.info("%s: no usable quote for %s (" + ROOT + " ~%.2f), skipping", leg, sym, X); self.save(); return
         qty = contracts(self.equity, OR_LEGS[leg]["pct"], q["mid"] * 100)
         if qty < 1:
             log.info("%s: account too small for 1 contract at %.2f", leg, q["mid"]); self.save(); return
@@ -694,7 +765,10 @@ class Bot:
             else: b.update(type="limit", limit_price=f"{max(px, 0.01):.2f}")
             return b
         m = q["mid"]; step = 0.05 if m >= 3 else 0.01
-        filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
+        if ROOT == "SPY" and q.get("bid"):
+            filled, avg = self.api.work_order(body, [round(q["bid"], 2), round(max(q["bid"] - 0.03, 0.01), 2), None], wait=6)
+        else:
+            filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
         if filled:
             o["open"] = False
             self.fill_log(leg + " " + sym, "sell", filled, m if m > 0 else None, avg)
@@ -728,7 +802,7 @@ class Bot:
         self.st[leg + "_done"] = True
         q = self.api.quotes([sym]).get(sym)
         if not q or q["mid"] < 0.05:
-            log.info("%s: no usable quote for %s (XSP ~%.2f), skipping", leg, sym, X); self.save(); return
+            log.info("%s: no usable quote for %s (" + ROOT + " ~%.2f), skipping", leg, sym, X); self.save(); return
         qty = contracts(self.equity, cfg["pct"], q["mid"] * 100)
         if qty < 1 and ONE_LOT_MAX and q["mid"] * 100 <= ONE_LOT_MAX * self.equity:
             qty = 1
@@ -740,8 +814,11 @@ class Bot:
         def body(px, rem):
             return dict(symbol=sym, qty=str(rem or qty), side="buy", type="limit", time_in_force="day",
                         limit_price=f"{px:.2f}", client_order_id=cid)
-        step = 0.05 if q["mid"] >= 3 else 0.01
-        filled, avg = self.api.work_order(body, [tick(q["mid"] + i * step, True) for i in range(4)])
+        if ROOT == "SPY":   # tight spreads: buy at the ask right away (backtest: no missed fills at the ask)
+            filled, avg = self.api.work_order(body, [round(q["ask"] + x, 2) for x in (0, 0.02, 0.05)], wait=6)
+        else:
+            step = 0.05 if q["mid"] >= 3 else 0.01
+            filled, avg = self.api.work_order(body, [tick(q["mid"] + i * step, True) for i in range(4)])
         if filled:
             self.st[leg] = dict(symbol=sym, qty=filled, fill=avg, open=True, up=up, k=k, strike=K)
             if leg in RE_LEGS: self.st[leg + "_n"] = self.st.get(leg + "_n", 0) + 1
@@ -753,7 +830,7 @@ class Bot:
 
     def trio_name(self, leg):
         o = self.st[leg]
-        return f"{o['symbol']} XSP {'call' if o['up'] else 'put'} ({(TRIO.get(leg) or RE_LEGS[leg])['name']})"
+        return f"{o['symbol']} {ROOT} {'call' if o['up'] else 'put'} ({(TRIO.get(leg) or RE_LEGS[leg])['name']})"
 
     def trio_exit(self, leg, why):
         o = self.st[leg]; sym = o["symbol"]
@@ -802,7 +879,9 @@ class Bot:
                     elif last >= NB_EXIT - 1:
                         self.trio_exit(leg, "15:35 ET time exit")
                 elif leg == "nh":
-                    if last <= 76 and nh_stop(self.day, last, o["up"]):
+                    if ROOT == "SPY" and last >= NH_EXIT - 1:
+                        self.trio_exit(leg, "15:40 ET: sold before Alpaca's 0DTE sell-out")
+                    elif last <= 76 and nh_stop(self.day, last, o["up"]):
                         self.trio_exit(leg, f"SPY closed {self.day.rth[last]['c']:.2f} back across VWAP {vwap(self.day, last):.2f}")
         if 70 <= last <= 76 and any(self.st.get(l) and self.st[l].get("open") for l in ("nh", "fd")):
             self.ratio(self.day.rth[last]["c"])   # fresh ratio for the settlement estimate
@@ -921,14 +1000,19 @@ class Bot:
         if o and o.get("open"): self.orb_exit("end of day")
         for leg in OR_LEGS:
             if self.st.get(leg) and self.st[leg].get("open"): self.leg_exit(leg, "12:45 PM PT close")
-        for leg in ("nb",) + tuple(RE_LEGS):
+        for leg in ("nb",) + (("nh",) if ROOT == "SPY" else ()) + tuple(RE_LEGS):
             if self.st.get(leg) and self.st[leg].get("open"): self.trio_exit(leg, "end of day (missed its exit)")
         self.st["eod_done"] = True; self.save()
 
     def settle(self, spy_close):
         """Record expiring spreads: cash-settled at the index close (estimated as SPY close x ratio)."""
+        if ROOT == "SPY":   # SPY legs are all sold by 15:42 ET; nothing is held to the close
+            left = [l for l in ("nb", "nh") + tuple(RE_LEGS) if self.st.get(l) and self.st[l].get("open")]
+            if left: log.warning("still open at the close (Alpaca will deal with them): %s", left)
+            self.st["settled"] = True; self.save(); return
         spot = spy_close * (self.st.get("ratio") or RATIO_FALLBACK)
-        real = xsp_close(self.d)
+        ch, cm = self.api.close_hm(self.d) if hasattr(self.api, "close_hm") else (16, 0)
+        real = None if getattr(self.api, "dry", False) else xsp_close(self.d, (ch, cm))
         if real:
             log.info("XSP official close %.2f (SPY x ratio estimate was %.2f)", real, spot)
             spot = real
@@ -958,9 +1042,13 @@ class Bot:
                 log.warning("%s was CLOSED BY ALPACA before expiration (cost to close %.2f per spread)", kind, cost)
                 self.record(name + " (closed by Alpaca)", "sell", sp["qty"], sp["credit"], cost, (sp["credit"] - cost) * 100 * sp["qty"])
             sp["open"] = False
+        done = set(self.st.get("already_settled") or []) | settled_today(self.d)
         for leg in ("nh", "fd", "nb"):
             o = self.st.get(leg)
             if not o or not o.get("open"): continue
+            if o.get("symbol") in done:
+                log.info("%s %s was already settled by an earlier run, not recording it again", leg, o["symbol"])
+                o["open"] = False; continue
             K = o.get("strike") or int(o["symbol"][-8:]) / 1000
             value = max(spot - K, 0) if o["up"] else max(K - spot, 0)
             log.info("%s held to settlement: XSP ~%.2f, strike %g, worth %.2f", leg, spot, K, value)

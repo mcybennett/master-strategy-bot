@@ -1,0 +1,55 @@
+name: Night & Day v2 bot (paper, shares the account with the SPY Trio bot)
+
+on:
+  schedule:
+    # Weekdays, UTC. GitHub stops a run after 6 hours, so one run hands over to the next one waiting.
+    # Several start times cover summer time, winter time and late starts; spare runs exit at once.
+    - cron: "35 12 * * 1-5"
+    - cron: "35 13 * * 1-5"
+    - cron: "32 16 * * 1-5"
+    - cron: "32 17 * * 1-5"
+    - cron: "32 18 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: night-day-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}   # the newest files, not the ones from when the run was queued
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Run the bot
+        env:
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOG_DIR: logs/nightday
+          ND_UNIT_SIZE: ${{ vars.ND_UNIT_SIZE || '0.83' }}
+        run: python night_day_bot.py
+      - name: Save the logs to the repository
+        if: always()
+        run: |
+          git config user.name "night-day-bot"
+          git config user.email "night-day-bot@users.noreply.github.com"
+          [ -d logs ] && git add logs/nightday
+          git diff --cached --quiet && exit 0
+          git commit -m "Bot logs $(date -u +%F)"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done
+          exit 1

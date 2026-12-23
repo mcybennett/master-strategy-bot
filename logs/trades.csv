@@ -6,5 +6,4 @@ date,symbol,side,qty,entry_price,exit_price,pnl
 2026-12-22,XSP261222P00740000 XSP put (15-min ORB re-entry),buy,1,10.15,9.12,-103.0
 2026-12-22,XSP261222P00737000 XSP put (Noise band),buy,1,7.57,6.03,-154.0
 2026-12-22,XSP261222P00738000 XSP put (30-min ORB re-entry),buy,1,10.1,7.74,-236.0
-2026-12-22,XSP261222C00728000 XSP call (Late-day fade) settled,buy,3,2.37,3.23,258.0
-2026-12-22,XSP261222C00728000 XSP call (Late-day fade) settled,buy,3,2.37,3.16,237.0
+2026-12-22,XSP261222C00728000 XSP call (Late-day fade) settled,buy,3,2.37,3.81,432.0
