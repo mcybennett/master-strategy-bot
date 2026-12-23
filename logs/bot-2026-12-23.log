@@ -45,3 +45,56 @@
 2026-12-23 12:25:12,083 bar 12:20 close 730.66
 2026-12-23 12:30:12,369 bar 12:25 close 730.62
 2026-12-23 12:35:12,000 phase morning finished
+2026-12-23 12:35:25,177 Telegram alerts: on
+2026-12-23 12:35:25,313 closed trades today: -74.00 from Alpaca fills, -74.00 from the trade log
+2026-12-23 12:35:25,314 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'nb_done': True, 'rebuilt': True, 'realized': -74.0, 'already_settled': []}
+2026-12-23 12:35:25,367 start-of-day equity $8970.84 (paper)
+2026-12-23 12:35:26,086 history: 21 full days, previous close 728.68, noise band ready: True
+2026-12-23 12:35:26,202 bar 12:30 close 730.60
+2026-12-23 12:40:12,284 bar 12:35 close 731.08
+2026-12-23 12:45:12,278 bar 12:40 close 731.68
+2026-12-23 12:45:12,326 nh: 1 contract at 9.88 is over 8% but within 12% of equity, buying 1
+2026-12-23 12:45:12,327 nh (New day high) signal: bar 38 close 731.68, buying 1 x SPY261223C00722000 (mid 9.88)
+2026-12-23 12:45:15,549 nh filled 1 @ 9.74
+2026-12-23 12:50:12,257 bar 12:45 close 731.78
+2026-12-23 12:55:12,258 bar 12:50 close 731.43
+2026-12-23 13:00:12,362 bar 12:55 close 731.35
+2026-12-23 13:05:12,362 bar 13:00 close 731.50
+2026-12-23 13:10:12,254 bar 13:05 close 731.70
+2026-12-23 13:15:12,250 bar 13:10 close 731.90
+2026-12-23 13:20:12,300 bar 13:15 close 731.83
+2026-12-23 13:25:12,216 bar 13:20 close 732.09
+2026-12-23 13:30:12,459 bar 13:25 close 732.43
+2026-12-23 13:35:12,298 bar 13:30 close 732.57
+2026-12-23 13:40:12,218 bar 13:35 close 732.58
+2026-12-23 13:45:12,301 bar 13:40 close 732.80
+2026-12-23 13:50:12,238 bar 13:45 close 732.93
+2026-12-23 13:55:12,222 bar 13:50 close 732.86
+2026-12-23 14:00:12,212 bar 13:55 close 733.01
+2026-12-23 14:05:12,253 bar 14:00 close 732.85
+2026-12-23 14:10:12,235 bar 14:05 close 732.78
+2026-12-23 14:15:12,620 bar 14:10 close 732.67
+2026-12-23 14:20:12,228 bar 14:15 close 732.52
+2026-12-23 14:25:12,318 bar 14:20 close 732.41
+2026-12-23 14:30:12,496 bar 14:25 close 732.67
+2026-12-23 14:35:12,227 bar 14:30 close 732.81
+2026-12-23 14:40:12,242 bar 14:35 close 732.77
+2026-12-23 14:45:12,265 bar 14:40 close 732.75
+2026-12-23 14:50:12,217 bar 14:45 close 732.64
+2026-12-23 14:55:12,190 bar 14:50 close 732.81
+2026-12-23 15:00:12,279 bar 14:55 close 732.86
+2026-12-23 15:05:12,289 bar 15:00 close 732.91
+2026-12-23 15:10:12,343 bar 15:05 close 732.88
+2026-12-23 15:15:12,250 bar 15:10 close 733.18
+2026-12-23 15:20:12,214 bar 15:15 close 733.15
+2026-12-23 15:25:12,214 bar 15:20 close 733.23
+2026-12-23 15:30:12,213 bar 15:25 close 733.12
+2026-12-23 15:35:12,241 bar 15:30 close 733.14
+2026-12-23 15:40:12,241 bar 15:35 close 733.29
+2026-12-23 15:40:12,344 nh exit (15:40 ET: sold before Alpaca's 0DTE sell-out): selling 1 x SPY261223C00722000, bid 11.35 mid 11.40
+2026-12-23 15:40:56,442 TRADE SPY261223C00722000 SPY call (New day high) buy x1 entry 9.74 exit 11.26 P/L $152.00
+2026-12-23 15:45:12,247 bar 15:40 close 733.00
+2026-12-23 15:50:12,364 bar 15:45 close 733.71
+2026-12-23 15:55:12,190 bar 15:50 close 734.34
+2026-12-23 16:00:12,464 bar 15:55 close 734.48
+2026-12-23 16:00:12,465 phase afternoon finished
