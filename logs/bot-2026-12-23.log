@@ -1,0 +1,47 @@
+2026-12-23 08:35:46,148 Telegram alerts: on
+2026-12-23 08:50:06,357 closed trades today: 0.00 from Alpaca fills, 0.00 from the trade log
+2026-12-23 08:50:06,358 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'rebuilt': True, 'realized': 0, 'already_settled': []}
+2026-12-23 08:50:06,373 start-of-day equity $8970.84 (paper)
+2026-12-23 08:50:06,715 history: 21 full days, previous close 728.68, noise band ready: True
+2026-12-23 09:35:12,077 bar 09:30 close 728.49
+2026-12-23 09:40:12,214 bar 09:35 close 728.83
+2026-12-23 09:45:12,088 bar 09:40 close 731.44
+2026-12-23 09:50:12,094 bar 09:45 close 731.04
+2026-12-23 09:55:12,128 bar 09:50 close 730.27
+2026-12-23 10:00:12,083 bar 09:55 close 731.08
+2026-12-23 10:00:12,140 nb: 1 contract at 7.38 is over 8% but within 12% of equity, buying 1
+2026-12-23 10:00:12,141 nb (Noise band) signal: bar 5 close 731.08, buying 1 x SPY261223C00724000 (mid 7.38)
+2026-12-23 10:00:15,604 nb filled 1 @ 7.27
+2026-12-23 10:05:12,102 bar 10:00 close 730.68
+2026-12-23 10:05:12,113 nb exit (SPY closed 730.68 back inside the band/VWAP): selling 1 x SPY261223C00724000, bid 6.40 mid 6.43
+2026-12-23 10:05:14,790 TRADE SPY261223C00724000 SPY call (Noise band) buy x1 entry 7.27 exit 6.53 P/L $-74.00
+2026-12-23 10:10:12,068 bar 10:05 close 730.35
+2026-12-23 10:15:12,096 bar 10:10 close 730.17
+2026-12-23 10:20:12,121 bar 10:15 close 728.56
+2026-12-23 10:25:12,090 bar 10:20 close 728.60
+2026-12-23 10:30:12,098 bar 10:25 close 728.87
+2026-12-23 10:35:12,082 bar 10:30 close 729.50
+2026-12-23 10:40:12,212 bar 10:35 close 728.80
+2026-12-23 10:45:12,088 bar 10:40 close 729.57
+2026-12-23 10:50:12,101 bar 10:45 close 729.43
+2026-12-23 10:55:12,079 bar 10:50 close 729.24
+2026-12-23 11:00:12,101 bar 10:55 close 728.79
+2026-12-23 11:05:12,076 bar 11:00 close 729.03
+2026-12-23 11:10:12,097 bar 11:05 close 729.19
+2026-12-23 11:15:12,060 bar 11:10 close 729.14
+2026-12-23 11:20:12,113 bar 11:15 close 729.38
+2026-12-23 11:25:12,087 bar 11:20 close 729.47
+2026-12-23 11:30:12,103 bar 11:25 close 729.63
+2026-12-23 11:35:12,066 bar 11:30 close 729.72
+2026-12-23 11:40:12,141 bar 11:35 close 729.86
+2026-12-23 11:45:12,091 bar 11:40 close 729.93
+2026-12-23 11:50:12,090 bar 11:45 close 729.71
+2026-12-23 11:55:12,073 bar 11:50 close 729.60
+2026-12-23 12:00:12,208 bar 11:55 close 729.86
+2026-12-23 12:05:12,147 bar 12:00 close 730.18
+2026-12-23 12:10:12,068 bar 12:05 close 730.25
+2026-12-23 12:15:12,121 bar 12:10 close 730.33
+2026-12-23 12:20:12,336 bar 12:15 close 730.22
+2026-12-23 12:25:12,083 bar 12:20 close 730.66
+2026-12-23 12:30:12,369 bar 12:25 close 730.62
+2026-12-23 12:35:12,000 phase morning finished
