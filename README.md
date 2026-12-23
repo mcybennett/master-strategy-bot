@@ -1,6 +1,6 @@
 # One paper account, two bots (from Dec 23 2026)
 
-Settings from Dec 23 2026 ("Best under 15% risk"): backtest $10k Mar 7 2024 → median ~$372k by Dec 18 2026 ($236k–$419k), worst drop ~−38%.
+Strategy name: **The Karl** (Murray, Dec 23 2026). Settings from Dec 23 2026 ("Best under 15% risk"): backtest $10k Mar 7 2024 → median ~$372k by Dec 18 2026 ($236k–$419k), worst drop ~−38%.
 
 | Bot | File / workflow | Trades | Order ids |
 |---|---|---|---|
