@@ -1,11 +1,11 @@
 # One paper account, two bots (from Dec 23 2026)
 
-Strategy name: **KARL** (Murray, Dec 23 2026). Settings from Dec 23 2026 ("Best under 15% risk"): backtest $10k Mar 7 2024 → median ~$372k by Dec 18 2026 ($236k–$419k), worst drop ~−38%.
+Strategy name: **KARL**, 20% version (Murray, Dec 23 2026). Backtest $10k Mar 7 2024 → median ~$478k by Dec 18 2026 ($298k–$581k), worst drop ~−42 to −46%. (15% version with 1.95: ~$372k, −38%.)
 
 | Bot | File / workflow | Trades | Order ids |
 |---|---|---|---|
 | SPY Trio | `master_bot.py` / "Master Strategy bot (paper)" | SPY 0DTE options: noise band, new day high, 15-min ORB re-entry, 7.5% of the balance each (1 contract allowed up to 12.5%). Buys at the ask, everything sold by 12:42 PM PT (before Alpaca's 0DTE sell-out). 5% daily loss stop. | `ms...` |
-| Night & Day v2 | `night_day_bot.py` / "Night & Day v2 bot" | QQQ day trades (0.83x the balance per unit) and SMH overnight holds, at a flat 1.95x the balance every uptrend night (`ND_NIGHT_MAX`, `ND_NIGHT_FLAT`) so the worst night in the 3-year backtest stays under a 15% loss | `nd-...` |
+| Night & Day v2 | `night_day_bot.py` / "Night & Day v2 bot" | QQQ day trades (0.83x the balance per unit) and SMH/SOXL overnight holds, a flat 2.55x the balance every uptrend night (`ND_NIGHT_MAX`=2.63 before the 0.97 cushion, `ND_NIGHT_FLAT`): worst night in the 3-year backtest = a 20% loss | `nd-...` |
 
 Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests for Night & Day: `python -m pytest tests_nd`.
 
