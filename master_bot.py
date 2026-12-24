@@ -150,8 +150,11 @@ def alpaca_realized(orders, pos, d):
     bought and has fully sold again, sell proceeds minus buy cost. None if the orders can't be read."""
     try:
         cash, net = {}, {}
+        mine = {l.get("symbol") for o in orders if o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-")
+                for l in ([o] if not o.get("legs") else o["legs"])}
         for o in orders:
-            if not o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-"): continue
+            # the bot's own orders, plus Alpaca's liquidation sells of contracts the bot bought
+            if not o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-") and o.get("symbol") not in mine: continue
             for l in ([o] if not o.get("legs") else o["legs"]):
                 q = float(l.get("filled_qty") or 0)
                 if not q or not l.get("symbol"): continue
@@ -849,11 +852,35 @@ class Bot:
             return b
         m = q["mid"]; step = 0.05 if m >= 3 else 0.01
         filled, avg = self.api.work_order(body, [tick(m, False), tick(m - step, False), tick(m - 2 * step, False), None] if m > 0 else [None], wait=12)
+        if not filled and not getattr(self.api, "dry", False):
+            filled, avg = self.closed_elsewhere(sym, o["qty"])
+            if filled: why = "closed by Alpaca"
         if filled:
             o["open"] = False
             self.fill_log(leg + " " + sym, "sell", filled, m if m > 0 else None, avg)
             self.record(self.trio_name(leg), "buy", filled, o["fill"], avg, (avg - o["fill"]) * 100 * filled)
         self.save()
+
+    def closed_elsewhere(self, sym, qty):
+        """After a sell that didn't fill (e.g. 403 40310000 'uncovered': the contract is no longer held),
+        look for a sell of this contract that someone else made today (Alpaca's own expiry liquidation).
+        Returns (qty, avg price) of that sell, or (0, None) and tries one market order if still held."""
+        try:
+            if sym in self.api.positions():
+                log.warning("%s still held after the sell failed: trying a market order", sym)
+                return self.api.work_order(lambda px, rem: dict(symbol=sym, qty=str(rem or qty), side="sell", type="market",
+                    time_in_force="day", client_order_id=f"ms{self.d:%y%m%d}-retry-{int(time.time())}"), [None], wait=15)
+            sells = [x for x in self.api.orders_today(self.d) if x.get("symbol") == sym and x.get("side") == "sell"
+                     and float(x.get("filled_qty") or 0) > 0 and not x.get("client_order_id", "").startswith(f"ms{self.d:%y%m%d}-")]
+            if sells:
+                q = sum(float(x["filled_qty"]) for x in sells)
+                px = sum(float(x["filled_qty"]) * float(x["filled_avg_price"]) for x in sells) / q
+                log.warning("%s was already sold by someone else (Alpaca liquidation?): %d @ %.2f", sym, q, px)
+                return int(q), px
+            log.warning("%s is not held and no other sell was found: check the account by hand", sym)
+        except Exception as e:
+            log.warning("could not check what happened to %s: %s", sym, e)
+        return 0, None
 
     def trio_step(self, last):
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
@@ -1072,7 +1099,7 @@ class Bot:
         for leg in list(TRIO) + list(RE_LEGS):
             o = self.st.get(leg)
             if o and o.get("open"):
-                self.trio_exit(leg, "early close today: selling 15 min before the bell")
+                self.trio_exit(leg, "early close today: selling 25 min before the bell")
             self.st[leg + "_done"] = True; self.st[leg + "_stop"] = True
         self.st["early_done"] = True; self.save()
 
@@ -1084,8 +1111,10 @@ class Bot:
         ch, cm = self.api.close_hm(d) if hasattr(self.api, "close_hm") else (16, 0)
         self.cut = None
         if (ch, cm) < (16, 0):
-            # bar index whose close is 15 min before the bell (13:00 -> bar 38, the 12:40-12:45 bar)
-            self.cut = (ch * 60 + cm - 15 - 570) // 5 - 1
+            # bar index whose close is 25 min before the bell (13:00 -> bar 36, the 12:30-12:35 bar).
+            # Alpaca starts selling expiring SPY options itself 15 min before the close (3:45 PM ET on
+            # normal days, 12:45 PM ET on Dec 24 2026), so the bot must be out before then.
+            self.cut = (ch * 60 + cm - 25 - 570) // 5 - 1
             log.info("EARLY CLOSE today at %d:%02d ET: everything is sold after bar %d, no fade", ch, cm, self.cut)
             if phase == "afternoon":
                 log.info("early close: the morning run handles the whole day"); return
