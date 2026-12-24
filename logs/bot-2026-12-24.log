@@ -1,0 +1,63 @@
+2026-12-24 08:34:41,318 Telegram alerts: on
+2026-12-24 08:34:41,348 EARLY CLOSE today at 13:00 ET: everything is sold after bar 38, no fade
+2026-12-24 08:50:01,545 closed trades today: 0.00 from Alpaca fills, 0.00 from the trade log
+2026-12-24 08:50:01,545 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'rebuilt': True, 'realized': 0, 'already_settled': []}
+2026-12-24 08:50:01,587 start-of-day equity $10000.00 (paper)
+2026-12-24 08:50:01,953 history: 21 full days, previous close 734.475, noise band ready: True
+2026-12-24 09:35:12,315 bar 09:30 close 737.34
+2026-12-24 09:40:12,177 bar 09:35 close 738.22
+2026-12-24 09:45:12,202 bar 09:40 close 738.61
+2026-12-24 09:50:12,168 bar 09:45 close 738.45
+2026-12-24 09:55:12,203 bar 09:50 close 738.85
+2026-12-24 10:00:12,237 bar 09:55 close 738.78
+2026-12-24 10:05:12,273 bar 10:00 close 739.29
+2026-12-24 10:05:12,329 nb (Noise band) signal: bar 6 close 739.29, buying 1 x SPY261224C00732000 (mid 7.38)
+2026-12-24 10:05:14,781 nb filled 1 @ 7.28
+2026-12-24 10:05:14,827 r15: 1 contract at 9.38 is over 8% but within 12% of equity, buying 1
+2026-12-24 10:05:14,827 r15 (15-min ORB re-entry) signal: bar 6 close 739.29, buying 1 x SPY261224C00730000 (mid 9.38)
+2026-12-24 10:05:17,036 r15 filled 1 @ 9.17
+2026-12-24 10:10:12,144 bar 10:05 close 739.40
+2026-12-24 10:15:12,211 bar 10:10 close 739.83
+2026-12-24 10:20:12,187 bar 10:15 close 739.55
+2026-12-24 10:25:12,211 bar 10:20 close 739.45
+2026-12-24 10:30:12,188 bar 10:25 close 739.77
+2026-12-24 10:35:12,247 bar 10:30 close 740.05
+2026-12-24 10:35:12,304 nh: 1 contract at 8.82 is over 8% but within 12% of equity, buying 1
+2026-12-24 10:35:12,304 nh (New day high) signal: bar 12 close 740.05, buying 1 x SPY261224C00731000 (mid 8.82)
+2026-12-24 10:35:35,658 nh: no fill, skipped for today
+2026-12-24 10:40:12,167 bar 10:35 close 739.71
+2026-12-24 10:45:12,371 bar 10:40 close 740.01
+2026-12-24 10:50:12,184 bar 10:45 close 739.93
+2026-12-24 10:50:12,270 nb exit (SPY closed 739.93 back inside the band/VWAP): selling 1 x SPY261224C00732000, bid 7.80 mid 7.82
+2026-12-24 10:50:15,221 TRADE SPY261224C00732000 SPY call (Noise band) buy x1 entry 7.28 exit 7.85 P/L $57.00
+2026-12-24 10:55:12,245 bar 10:50 close 739.98
+2026-12-24 11:00:12,217 bar 10:55 close 739.93
+2026-12-24 11:05:12,201 bar 11:00 close 739.66
+2026-12-24 11:10:12,224 bar 11:05 close 739.58
+2026-12-24 11:15:12,215 bar 11:10 close 740.15
+2026-12-24 11:20:12,171 bar 11:15 close 739.99
+2026-12-24 11:25:12,231 bar 11:20 close 740.24
+2026-12-24 11:30:12,173 bar 11:25 close 740.27
+2026-12-24 11:35:12,293 bar 11:30 close 740.23
+2026-12-24 11:40:12,429 bar 11:35 close 739.53
+2026-12-24 11:45:12,277 bar 11:40 close 739.35
+2026-12-24 11:50:12,152 bar 11:45 close 739.39
+2026-12-24 11:55:12,315 bar 11:50 close 739.72
+2026-12-24 12:00:12,165 bar 11:55 close 739.86
+2026-12-24 12:05:12,508 bar 12:00 close 740.29
+2026-12-24 12:10:12,190 bar 12:05 close 740.24
+2026-12-24 12:15:12,327 bar 12:10 close 739.73
+2026-12-24 12:20:12,192 bar 12:15 close 739.99
+2026-12-24 12:25:12,217 bar 12:20 close 740.17
+2026-12-24 12:30:12,140 bar 12:25 close 740.23
+2026-12-24 12:35:12,193 bar 12:30 close 739.78
+2026-12-24 12:40:12,239 bar 12:35 close 739.52
+2026-12-24 12:45:12,219 bar 12:40 close 739.13
+2026-12-24 12:45:12,288 r15 exit (early close today: selling 15 min before the bell): selling 1 x SPY261224C00730000, bid 9.10 mid 9.12
+2026-12-24 12:45:12,918 order rejected 403: {"code":40310000,"message":"account not eligible to trade uncovered option contracts"}
+2026-12-24 12:50:12,214 bar 12:45 close 739.20
+2026-12-24 12:55:12,213 bar 12:50 close 739.51
+2026-12-24 13:00:12,288 bar 12:55 close 740.08
+2026-12-24 13:10:12,000 no 4:00 PM bar yet, recording expirations from the last bar
+2026-12-24 13:10:12,000 still open at the close (Alpaca will deal with them): ['r15']
+2026-12-24 13:10:12,000 phase morning finished

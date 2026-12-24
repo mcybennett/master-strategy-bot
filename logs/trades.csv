@@ -9,3 +9,4 @@ date,symbol,side,qty,entry_price,exit_price,pnl
 2026-12-22,XSP261222C00728000 XSP call (Late-day fade) settled,buy,3,2.37,3.81,432.0
 2026-12-23,SPY261223C00724000 SPY call (Noise band),buy,1,7.27,6.53,-74.0
 2026-12-23,SPY261223C00722000 SPY call (New day high),buy,1,9.74,11.26,152.0
+2026-12-24,SPY261224C00732000 SPY call (Noise band),buy,1,7.28,7.85,57.0
