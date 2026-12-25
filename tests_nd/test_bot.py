@@ -95,15 +95,53 @@ def test_reversal_flips_to_a_short_that_makes_money(make):
     assert row["side"] == "short" and row["pnl"] > 0 and not api.pos
 
 
-def test_night_is_sold_at_the_open(make):
+def test_night_is_sold_at_the_open(make, monkeypatch):
     api = make()
     run(api)
     assert api.pos.get("SOXL") and api.pos.get("SMH")
+    for s in nd.FUNDS:  # a green morning: everything opens above the buy price
+        api.prices[s][TOMORROW] = bars(lambda j: quiet(j) * 1.05)
     api.clock = nd.at(TOMORROW, 7, 40)
     run(api, TOMORROW)
     sells = [o for o in api.book if "-close" in o["client_order_id"]]
     assert len(sells) == 2
     assert all(o["time_in_force"] == "opg" and nd.parse(o["filled_at"]).hour == 9 for o in sells)
+
+
+def test_red_morning_waits_five_minutes(make):
+    api = make()
+    run(api)
+    held = dict(api.pos)
+    api.prices["SMH"][TOMORROW] = bars(lambda j: quiet(j) * 1.05)   # SMH green, SOXL red
+    api.prices["SOXL"][TOMORROW] = bars(lambda j: quiet(j) * 0.97)
+    api.clock = nd.at(TOMORROW, 7, 40)
+    run(api, TOMORROW)
+    sells = {o["symbol"]: o for o in api.book if "-close" in o["client_order_id"] and int(o["filled_qty"])}
+    assert sells["SMH"]["time_in_force"] == "opg"
+    soxl = sells["SOXL"]
+    assert soxl["time_in_force"] == "day" and nd.parse(soxl["filled_at"]).strftime("%H:%M") == "09:35"
+    assert int(soxl["filled_qty"]) == held["SOXL"]
+    first_qqq = [o for o in api.book if "-day-" in o["client_order_id"]]
+    assert all(nd.parse(o["submitted_at"]) > nd.parse(soxl["filled_at"]) for o in first_qqq)
+
+
+@pytest.mark.parametrize("fault", ["unfilled", "killed run"])
+def test_red_morning_sale_is_not_lost(make, fault):
+    api = make()
+    run(api)
+    held = sum(api.pos.values())
+    for s in nd.FUNDS:
+        api.prices[s][TOMORROW] = bars(lambda j: quiet(j) * 0.97)
+    api.clock = nd.at(TOMORROW, 7, 40)
+    if fault == "unfilled":
+        api.fail_fills = 2
+        run(api, TOMORROW)
+    else:
+        run(api, TOMORROW, until=nd.at(TOMORROW, 9, 33))
+        run(api, TOMORROW)
+    sold = [o for o in api.book if "-close" in o["client_order_id"] and int(o["filled_qty"])]
+    assert sum(int(o["filled_qty"]) for o in sold) == held
+    assert all(nd.parse(o["filled_at"]) < nd.at(TOMORROW, 9, 40) for o in sold)
 
 
 @pytest.mark.parametrize("fault", ["refused", "late start"])

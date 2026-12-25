@@ -51,6 +51,10 @@ MAX_ROUND_TRIPS = 7                # per unit and day, as in the backtest
 MAX_RUN = 285 * 60                 # hand over to the next queued run after this long
 TAG = "nd"
 DONE = ("filled", "canceled", "expired", "rejected")
+# Red mornings: when an overnight hold is priced below its buy price just before the open, skip the
+# opening auction and sell at market 5 minutes after the open (9:35 ET). Backtest: about +8%.
+RED_WAIT = os.environ.get("ND_RED_WAIT", "1") == "1"
+RED_WAIT_MIN = 5
 
 
 def at(day, hour, minute, second=0):
@@ -434,15 +438,36 @@ class Bot:
             raise SystemExit("STOPPED: this account is used by something else (other positions or orders found). "
                              "Use the keys of the paper account made for Night & Day.")
 
+    def red(self, t, orders):
+        """True if the hold is priced below what it was bought at, just before the open."""
+        try:
+            paid = float(orders[t["base"] + "-open"]["filled_avg_price"])
+            now = price_now(self.api, t["symbol"])
+        except Exception as e:  # no price: sell in the auction as usual
+            self.log(f"no pre-open price for {t['symbol']} ({type(e).__name__}): selling at the open")
+            return False
+        if now < paid:
+            self.log(f"{t['symbol']} is at {now:.2f} before the open, below the {paid:.2f} paid: "
+                     f"selling {RED_WAIT_MIN} min after the open instead of in the auction")
+            return True
+        return False
+
     def sell_night(self):
-        """Overnight hold: sell in the opening auction, or at market if that did not work."""
+        """Overnight hold: sell in the opening auction (on red mornings 5 min after the open),
+        or at market if that did not work."""
         holds = [t for t in self.open_trades(self.mine()) if t["kind"] == "night" and t["date"] < self.ds]
         if not holds:
             return
         op = self.sessions[self.day][0]
+        self.wait_until(op - dt.timedelta(minutes=4))   # look at the pre-open price as late as possible
+        orders = self.mine()
+        wait = []
         for t in holds:
             cid = t["base"] + "-close0"
             if self.api.now() < op - dt.timedelta(minutes=3) and self.api.order(cid) is None:
+                if RED_WAIT and self.red(t, orders):
+                    wait.append(t)
+                    continue
                 try:
                     self.api.submit(t["symbol"], "sell", t["qty"], cid, "opg")
                     self.log(f"sent sell-at-the-open for {t['qty']} {t['symbol']}")
@@ -450,6 +475,8 @@ class Bot:
                     self.log(f"opening order refused ({e}); will sell at market right after the open")
         self.wait_until(op + dt.timedelta(seconds=20))
         for t in holds:
+            if t in wait:
+                continue
             cid, waited = t["base"] + "-close0", 0
             o = self.api.order(cid)
             while o and o["status"] not in DONE and waited < 60:
@@ -460,6 +487,11 @@ class Bot:
                 self.api.cancel(o["id"])
                 self.api.sleep(2)
             self.close(t)
+        if wait:
+            # Done before the first QQQ check (10:00) and the SPY option buys, so no buying-power clash.
+            self.wait_until(op + dt.timedelta(minutes=RED_WAIT_MIN, seconds=5))
+            for t in wait:
+                self.close(t)   # market order, retried until sold; warns if it can't
 
     def check(self, j):
         """One half-hour check of QQQ."""
