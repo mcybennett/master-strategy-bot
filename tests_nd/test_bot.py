@@ -87,7 +87,8 @@ def test_rally_opens_both_units_and_closes_them(make):
     assert api.cash > 10000
 
 
-def test_reversal_flips_to_a_short_that_makes_money(make):
+def test_reversal_flips_to_a_short_that_makes_money(make, monkeypatch):
+    monkeypatch.setattr(nd, "VWAP_EXIT", True)   # the old VWAP exit, still available
     api = make(crash_later, uptrend=False)
     run(api)
     last = [o for o in api.book if o["client_order_id"].endswith("-open")][-1]
@@ -153,6 +154,28 @@ def test_night_is_sold_at_market_if_the_auction_is_missed(make, fault):
     api.clock = nd.at(TOMORROW, 7, 40) if fault == "refused" else nd.at(TOMORROW, 9, 50)
     run(api, TOMORROW)
     assert sum(int(o["filled_qty"]) for o in api.book if "-close" in o["client_order_id"]) == held
+
+
+def test_day_trade_is_held_to_355_and_sold_before_the_night_buy(make):
+    api = make(crash_later)   # rally then crash: the old VWAP exit would have sold mid-day
+    run(api)
+    opens = [o for o in api.book if "-day-" in o["client_order_id"] and o["client_order_id"].endswith("-open")]
+    closes = [o for o in api.book if "-day-" in o["client_order_id"] and "-close" in o["client_order_id"]
+              and int(o["filled_qty"])]
+    night = [o for o in api.book if "-night-" in o["client_order_id"] and o["client_order_id"].endswith("-open")]
+    assert opens and all(o["side"] == "buy" for o in opens)        # no flip to a short
+    assert closes and all(nd.parse(o["filled_at"]).strftime("%H:%M") == "15:55" for o in closes)
+    assert night and all(nd.parse(n["submitted_at"]) >= max(nd.parse(c["filled_at"]) for c in closes) for n in night)
+    assert "QQQ" not in api.pos
+
+
+def test_no_night_buy_if_the_day_trade_cannot_be_sold(make):
+    api = make(rally)
+    run(api, until=nd.at(TODAY, 15, 50))
+    assert api.pos.get("QQQ")
+    api.fail_fills = 99
+    run(api)
+    assert not [o for o in api.book if "-night-" in o["client_order_id"]]
 
 
 def test_unfilled_and_partial_closes_are_retried(make):

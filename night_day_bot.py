@@ -54,6 +54,9 @@ DONE = ("filled", "canceled", "expired", "rejected")
 # Red mornings: when an overnight hold is priced below its buy price just before the open, skip the
 # opening auction and sell at market 5 minutes after the open (9:35 ET). Backtest: about +8%.
 RED_WAIT = os.environ.get("ND_RED_WAIT", "1") == "1"
+# QQQ day trades: hold to 3:55 PM ET with no VWAP exit (backtest on real quotes: $517k -> $543k).
+# ND_VWAP_EXIT=1 brings the old exit back (sell at a half-hour check that is across VWAP).
+VWAP_EXIT = os.environ.get("ND_VWAP_EXIT", "0") == "1"
 RED_WAIT_MIN = 5
 
 
@@ -76,9 +79,10 @@ def usual_move(history, j):
     return sum(abs(d["close"][j] / d["open"] - 1) for d in days) / LOOKBACK
 
 
-def decide(side, price, vwap, day_open, prev_close, move, mult, may_enter):
+def decide(side, price, vwap, day_open, prev_close, move, mult, may_enter, vwap_exit=None):
     """Returns (exit_now, new_side). side: 1 holding the up fund, -1 the down fund, 0 nothing."""
-    exit_now = (side == 1 and price < vwap) or (side == -1 and price > vwap)
+    vwap_exit = VWAP_EXIT if vwap_exit is None else vwap_exit
+    exit_now = vwap_exit and ((side == 1 and price < vwap) or (side == -1 and price > vwap))
     if side and not exit_now:
         return False, 0
     if not may_enter:
@@ -646,7 +650,13 @@ class Bot:
             self.check(j)
         self.wait_until(at(self.day, 15, 55))
         self.close_day()
-        self.buy_night()
+        # The QQQ sale must be done before the overnight buy, or the two would share buying power.
+        left = [t for t in self.open_trades(self.mine()) if t["kind"] == "day"]
+        if left:
+            self.log(f"WARNING: {DAY_FUND} day trade still open after the close attempt: no overnight hold tonight")
+            telegram(f"No overnight hold tonight: the {DAY_FUND} day trade could not be closed. Check the account.")
+        else:
+            self.buy_night()
         self.save_trades()
         self.log(f"done for today. Balance ${self.api.equity():,.2f}")
 
