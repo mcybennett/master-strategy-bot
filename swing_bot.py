@@ -519,7 +519,10 @@ def main():
     today = api.now().astimezone(ET).date()
     sessions = api.calendar(today, today)
     if today not in sessions:
-        print("market closed today (the keys work)")
+        Bot(api, today, {today: (at(today, 9, 30), at(today, 16, 0))}).guard()
+        a = api.account()
+        print(f"Market closed today. Keys work: account ending {a['account_number'][-4:]}, "
+              f"balance ${float(a['equity']):,.2f}, options Level {a['options_trading_level']}.")
         return
     try:
         Bot(api, today, sessions).run()

@@ -4,7 +4,7 @@
 
 Backtest on real option prices, Mar 2024 to Dec 2026: $10,000 fell to $2,265 and stopped. None of 230 one-year runs reached $100,000. This is a long shot being watched on paper, not a proven strategy.
 
-Setup: a second paper account with $10,000 and options Level 3, then the repository secrets `SWING_APCA_API_KEY_ID` and `SWING_APCA_API_SECRET_KEY`. Without them the workflow does nothing. Test: run the workflow by hand while the market is closed on a trading day after the close; it logs the balance. Tests: `python -m pytest tests_swing`.
+Setup: a second paper account with $10,000 and options Level 3, then the repository secrets `SWING_APCA_API_KEY_ID` and `SWING_APCA_API_SECRET_KEY`. Without them the workflow does nothing. Test: run the workflow by hand while the market is closed; it prints the balance and options level, or says what is wrong. Tests: `python -m pytest tests_swing`.
 
 ---
 
