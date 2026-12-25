@@ -1,3 +1,13 @@
+# 10x Swing (separate paper account)
+
+`swing_bot.py` / "10x Swing bot (paper, its own account)": a few big QQQ and SMH option spreads, up to half the balance each, one at a time, aiming for $10,000 to $100,000 in a year. The rules are at the top of `swing_bot.py`. It shares nothing with KARP but this repository: its own Alpaca paper account, order ids (`sw-...`), workflow and logs (`logs/swing/`). It refuses to trade in an account where it finds anyone else's orders.
+
+Backtest on real option prices, Mar 2024 to Dec 2026: $10,000 fell to $2,265 and stopped. None of 230 one-year runs reached $100,000. This is a long shot being watched on paper, not a proven strategy.
+
+Setup: a second paper account with $10,000 and options Level 3, then the repository secrets `SWING_APCA_API_KEY_ID` and `SWING_APCA_API_SECRET_KEY`. Without them the workflow does nothing. Test: run the workflow by hand while the market is closed on a trading day after the close; it logs the balance. Tests: `python -m pytest tests_swing`.
+
+---
+
 # One paper account, two bots (from Dec 23 2026)
 
 Strategy name: **KARP** (KARL with a 20% limit; Murray, Dec 23 2026). Backtest $10k Mar 7 2024 → median ~$478k by Dec 18 2026 ($298k–$581k), worst drop ~−42 to −46%. (15% version with 1.95: ~$372k, −38%.)

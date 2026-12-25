@@ -1,0 +1,54 @@
+name: 10x Swing bot (paper, its own account)
+
+on:
+  schedule:
+    # Weekdays, UTC. GitHub stops a run after 6 hours, so one run hands over to the next one waiting.
+    # Several start times cover summer time, winter time and late starts; spare runs exit at once.
+    - cron: "40 13 * * 1-5"
+    - cron: "40 14 * * 1-5"
+    - cron: "10 17 * * 1-5"
+    - cron: "10 18 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swing-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Run the bot
+        env:
+          # Its own paper account. Never point these at KARP's keys: the bot refuses an account others trade in.
+          APCA_API_KEY_ID: ${{ secrets.SWING_APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.SWING_APCA_API_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOG_DIR: logs/swing
+        run: python swing_bot.py
+      - name: Save the logs to the repository
+        if: always()
+        run: |
+          git config user.name "swing-bot"
+          git config user.email "swing-bot@users.noreply.github.com"
+          [ -d logs/swing ] && git add logs/swing
+          git diff --cached --quiet && exit 0
+          git commit -m "Swing bot logs $(date -u +%F)"
+          for i in 1 2 3; do
+            git pull --rebase && git push && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done
+          exit 1
