@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
 """
+KARP v11 (Dec 28 2026): the SPY Trio with options $3 in the money (noise band 6%, 15-min ORB re-entry 3%,
+new day high 1.5% of start-of-day equity; 1 contract allowed up to 12.5%) and two rules that skip trades:
+  - last week's zone: the price band holding 70% of last week's SPY volume. No calls while SPY is below
+    it, no puts while SPY is above it. A skipped signal still uses up its turn, like in the backtest.
+  - three losses in a row: after 3 losing option trades in a row today, no new option trades today.
+Backtest and research: the "KARP + Nill rules" test. ZONE_RULE=0 / LOSS_RUN=0 switch the rules off.
+
 Five-leg bot (v8) = Momentum Trio + 15- and 30-minute ORB re-entry legs (RE_LEGS, up to 4 trades
 a day each: a close outside the opening range buys $9 ITM, sold on a close back past the line or
 after the bar closing 13:30 ET; a new trade needs a close back inside the range first).
@@ -73,8 +80,8 @@ OR_LEGS = {}   # v6 ORB Duo legs, off in v7. Were: {"o15": dict(nb=3, pct=0.20),
 # Alpaca sells SPY 0DTE at ~3:45 ET, which kills the fade; the 30-min ORB was ~flat).
 # Shares the account with the Night & Day v2 bot (QQQ/SMH/SOXL shares), so each leg is 5% of the
 # start-of-day balance (combined backtest: Night & Day v2 + Trio at 5%, 1 contract allowed up to 10%).
-TRIO = {"nb": dict(pct=0.075, itm=7, name="Noise band"),
-        "nh": dict(pct=0.075, itm=9, name="New day high")}
+TRIO = {"nb": dict(pct=0.06, itm=3, name="Noise band"),
+        "nh": dict(pct=0.015, itm=3, name="New day high")}
 NH_EXIT = 74   # SPY: sell the new-day-high leg after the bar closing 15:40 ET, before Alpaca's ~15:45 sell-out
 NB_MULT, NB_FIRST, NB_END, NB_EXIT = 1.0, 5, 36, 73   # signal bars 5..35; sell after bar 72 (15:35 ET)
 NH_FIRST, NH_END = 12, 48                            # signal bars 12..47
@@ -82,13 +89,16 @@ FD_BAR, FD_THR = 67, 0.003                           # bar closing 15:10 ET
 # v8: ORB re-entry legs (on top of the Trio). Range = first nb bars. A close outside buys $9 ITM;
 # sold on a close back past the breakout line, else after the bar closing 13:30 ET. After an exit,
 # a new trade needs a close back inside the range first. Up to 4 trades a day per range.
-RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.075, itm=9, name="15-min ORB re-entry")}
+RE_LEGS = {"r15": dict(nb=3, sig_end=36, pct=0.03, itm=3, name="15-min ORB re-entry")}
 RE_MAX, RE_EXIT = 4, 48                              # max trades per range; sell after bar 47
 SIG_END = 36          # last signal bar is 35 (closes 12:30 ET = 9:30 AM PT)
 SPREADS_ON = False    # v6 trades no spreads
 PREMARKET_ORB = False # v6 does not use the premarket range
 DAILY_STOP = float(os.environ.get("DAILY_STOP", "0.05"))  # 5-Leg Safe: no new trades once closed trades lose this share of start-of-day equity (0 = off)
 ONE_LOT_MAX = float(os.environ.get("ONE_LOT_MAX", "0.125"))  # if 10% buys 0 contracts, still buy 1 when it costs up to this share of start-of-day equity (0 = off)
+ZONE_RULE = os.environ.get("ZONE_RULE", "1") == "1"   # no calls below / puts above last week's 70% volume zone
+ZONE_BINS, ZONE_SHARE = 100, 0.70
+LOSS_RUN = int(os.environ.get("LOSS_RUN", "3"))       # no new trades after this many losing trades in a row today (0 = off)
 MAX_QTY = 25
 ORB_ITM = 7
 FLY_K, CS_K = 42, 53   # bar index whose close triggers entry (13:05 ET and 14:00 ET)
@@ -145,27 +155,72 @@ def xsp_close(d, close_hm=(16, 0), wait_min=20):
             return px
         time.sleep(60)
 
+def option_trades(orders, d):
+    """Today's option trades rebuilt from Alpaca's orders (oldest first), one per entry. Two legs can hold the
+    same contract, so every sell goes to its own leg's trade first; sells the bot didn't send (Alpaca's
+    expiry liquidation) go to the oldest open trade in that contract.
+    Each: dict(leg, group, symbol, qty, left, cost, cash, closed) with closed = order of closing, None if open."""
+    me, out, n = f"ms{d:%y%m%d}-", [], 0
+    for o in orders:
+        q = float(o.get("filled_qty") or 0)
+        cid, sym = o.get("client_order_id") or "", o.get("symbol")
+        if not q or not sym or o.get("legs"): continue
+        amt = q * float(o.get("filled_avg_price") or 0) * 100
+        tag = cid.split("-")[1] if cid.startswith(me) else ""
+        if o.get("side") == "buy":
+            if not tag.endswith("in"): continue
+            g = cid.rsplit("-", 1)[0]
+            t = next((t for t in out if t["group"] == g), None)
+            if t is None:
+                t = dict(leg=tag[:-2], group=g, symbol=sym, qty=0.0, left=0.0, cost=0.0, cash=0.0, closed=None)
+                out.append(t)
+            t["qty"] += q; t["left"] += q; t["cost"] += amt
+        else:
+            leg = tag[:-3] if tag.endswith("out") else None
+            for t in sorted((t for t in out if t["symbol"] == sym and t["left"] > 1e-9), key=lambda t: t["leg"] != leg):
+                m = min(q, t["left"])
+                if m <= 1e-9: break
+                t["left"] -= m; t["cash"] += amt * m / float(o["filled_qty"]); q -= m
+                if t["left"] < 1e-9: n += 1; t["closed"] = n
+    return out
+
+def closed_pnls(orders, d):
+    """P/L (before fees) of today's closed option trades, in the order they closed."""
+    return [round(t["cash"] - t["cost"], 2) for t in sorted((t for t in option_trades(orders, d) if t["closed"]), key=lambda t: t["closed"])]
+
 def alpaca_realized(orders, pos, d):
-    """Closed-trade P/L today (before fees) from the bot's own filled orders: for every option the bot
-    bought and has fully sold again, sell proceeds minus buy cost. None if the orders can't be read."""
+    """Closed-trade P/L today (before fees) from the bot's own filled orders. None if they can't be read."""
     try:
-        cash, net = {}, {}
-        mine = {l.get("symbol") for o in orders if o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-")
-                for l in ([o] if not o.get("legs") else o["legs"])}
-        for o in orders:
-            # the bot's own orders, plus Alpaca's liquidation sells of contracts the bot bought
-            if not o.get("client_order_id", "").startswith(f"ms{d:%y%m%d}-") and o.get("symbol") not in mine: continue
-            for l in ([o] if not o.get("legs") else o["legs"]):
-                q = float(l.get("filled_qty") or 0)
-                if not q or not l.get("symbol"): continue
-                px = float(l.get("filled_avg_price") or 0)
-                sg = 1 if l["side"] == "sell" else -1
-                cash[l["symbol"]] = cash.get(l["symbol"], 0.0) + sg * q * px * 100
-                net[l["symbol"]] = net.get(l["symbol"], 0.0) - sg * q
-        return round(sum(c for s, c in cash.items() if abs(net[s]) < 1e-9 and s not in pos), 2)
+        return round(sum(closed_pnls(orders, d)), 2)
     except Exception as e:
         log.warning("could not work out today's P/L from Alpaca orders: %s", e)
         return None
+
+def loss_run_hit(pnls, n):
+    """True once n closed trades in a row lost money (a flat trade loses its fees, so it counts)."""
+    return n > 0 and any(all(p <= 0 for p in pnls[i:i + n]) for i in range(len(pnls) - n + 1))
+
+def value_zone(bars):
+    """(low, high) of the price band around the busiest price that holds ZONE_SHARE of the volume.
+    bars: (high, low, volume). Each bar's volume is spread evenly over the ZONE_BINS price steps it touched."""
+    lo, hi = min(b[1] for b in bars), max(b[0] for b in bars)
+    if hi <= lo: return None
+    st = (hi - lo) / ZONE_BINS; v = [0.0] * ZONE_BINS
+    cell = lambda p: min(max(int((p - lo) / st), 0), ZONE_BINS - 1)
+    for h, l, q in bars:
+        a, b = cell(l), cell(h)
+        for x in range(a, b + 1): v[x] += q / (b - a + 1)
+    i = j = v.index(max(v)); t, need = v[i], ZONE_SHARE * sum(v)
+    while t < need and (i > 0 or j < ZONE_BINS - 1):
+        up = v[j + 1] if j < ZONE_BINS - 1 else -1
+        dn = v[i - 1] if i > 0 else -1
+        if up >= dn: j += 1; t += up
+        else: i -= 1; t += dn
+    return lo + i * st, lo + (j + 1) * st
+
+def zone_blocks(zone, up, S):
+    """A call while SPY is below last week's zone, or a put while it is above it."""
+    return bool(zone) and (S < zone[0] if up else S > zone[1])
 
 def settled_today(d):
     """Option symbols already written to the trade log as settled today."""
@@ -301,6 +356,22 @@ def re_side(day, nb, j):
     hi, lo = r
     return 1 if b["c"] > hi else (-1 if b["c"] < lo else 0)
 
+def re_replay(day, cfg, upto):
+    """The ORB re-entry leg walked through bars up to `upto` with every signal taken, as in the backtest:
+    (signals so far, armed, the trade it would be in now as dict(up, k) or None)."""
+    r = or_range(day, cfg["nb"]); n, armed, cur = 0, True, None
+    if not r: return n, armed, cur
+    for j in range(cfg["nb"], upto + 1):
+        if j not in day.rth: continue
+        if cur:
+            if j >= RE_EXIT - 1 or (day.rth[j]["c"] - (r[0] if cur["up"] else r[1])) * (1 if cur["up"] else -1) < 0: cur = None
+            armed = False
+        elif j < cfg["sig_end"] and n < RE_MAX:
+            sd = re_side(day, cfg["nb"], j)
+            if sd == 0: armed = True
+            elif armed: armed = False; n += 1; cur = dict(up=sd > 0, k=j)
+    return n, armed, cur
+
 def trio_strike(up, X, itm):
     return (math.floor(X) - itm, "C") if up else (math.ceil(X) + itm, "P")
 
@@ -425,6 +496,24 @@ class Alpaca:
         prev_close = byday[last_day][max(byday[last_day])][1] if last_day else None
         return full, prev_close
 
+    def last_week_bars(self, d):
+        """(high, low, volume) of every regular-hours 5-min SPY bar in the last trading week before d's week."""
+        mon = d - timedelta(days=d.weekday())
+        z = lambda x: x.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        weeks, token = {}, None
+        while True:
+            p = dict(timeframe="5Min", start=z(at(mon - timedelta(days=14), 9, 30)), end=z(at(mon, 0, 0)), feed="sip",
+                     adjustment="raw", limit=10000)
+            if token: p["page_token"] = token
+            js = self.get("/v2/stocks/SPY/bars", base=self.data, **p)
+            for b in js.get("bars") or []:
+                t = datetime.fromisoformat(b["t"].replace("Z", "+00:00")).astimezone(ET)
+                if 0 <= bar_index(t) < 78:
+                    weeks.setdefault(t.date() - timedelta(days=t.weekday()), []).append((b["h"], b["l"], b.get("v", 0)))
+            token = js.get("next_page_token")
+            if not token: break
+        return weeks[max(weeks)] if weeks else []
+
     def quotes(self, symbols):
         js = self.get("/v1beta1/options/quotes/latest", base=self.data,
                       symbols=",".join(symbols), feed="opra" if self.feed == "sip" else "indicative")
@@ -540,8 +629,8 @@ class Bot:
             if tag.endswith("in") and not fq and final:
                 leg = tag[:-2]
                 if leg in TRIO: self.st[leg + "_done"] = True
-                if leg in RE_LEGS: self.st[leg + "_stop"] = True
-                if leg in TRIO or leg in RE_LEGS: log.info("%s: an earlier run's entry got no fill, done for today", leg)
+                if leg in TRIO: log.info("%s: an earlier run's entry got no fill, done for today", leg)
+        trades = option_trades(orders, self.d)
         for o in orders:
             cid = o.get("client_order_id", "")
             if not cid.startswith(f"ms{self.d:%y%m%d}-"): continue
@@ -564,22 +653,6 @@ class Bot:
                 self.st[kind] = dict(legs=legs, qty=q, credit=abs(credit), open=still)
             elif tag in ("orbout",) and self.st["orb"]:
                 self.st["orb"]["open"] = False
-            elif tag.endswith("in") and tag[:-2] in RE_LEGS:
-                leg = tag[:-2]; self.st[leg + "_n"] = self.st.get(leg + "_n", 0) + 1; self.st[leg + "_armed"] = False
-                sym = o["symbol"]
-                self.st[leg] = dict(symbol=sym, qty=q, fill=float(o.get("filled_avg_price") or 0), open=sym in pos,
-                                    up=sym[9] == "C", k=-1, strike=int(sym[-8:]) / 1000)
-            elif tag.endswith("out") and tag[:-3] in RE_LEGS and self.st.get(tag[:-3]):
-                self.st[tag[:-3]]["open"] = False
-            elif tag.endswith("in") and tag[:-2] in TRIO:
-                leg = tag[:-2]; self.st[leg + "_done"] = True
-                sym = o["symbol"]
-                if sym in pos:
-                    self.st[leg] = dict(symbol=sym, qty=int(float(pos[sym]["qty"])),
-                                        fill=float(o.get("filled_avg_price") or pos[sym]["avg_entry_price"]), open=True,
-                                        up=sym[9] == "C", k=-1, strike=int(sym[-8:]) / 1000)
-            elif tag.endswith("out") and tag[:-3] in TRIO and self.st.get(tag[:-3]):
-                self.st[tag[:-3]]["open"] = False
             elif tag.endswith("in") and tag[:-2] in OR_LEGS:
                 leg = tag[:-2]; self.st[leg + "_done"] = True
                 sym = o["symbol"]
@@ -589,6 +662,15 @@ class Bot:
                                         up=sym[9] == "C", line=None)
             elif tag.endswith("out") and tag[:-3] in OR_LEGS and self.st.get(tag[:-3]):
                 self.st[tag[:-3]]["open"] = False
+        # SPY legs: each leg's own fills, because two legs can hold the same contract in one Alpaca position
+        for t in trades:
+            leg, sym = t["leg"], t["symbol"]
+            if leg not in TRIO and leg not in RE_LEGS: continue
+            if leg in TRIO: self.st[leg + "_done"] = True
+            left = int(round(t["left"]))
+            self.st[leg] = dict(symbol=sym, qty=left or int(round(t["qty"])), fill=t["cost"] / t["qty"] / 100,
+                                open=left > 0 and sym in pos, up=sym[9] == "C", k=-1, strike=int(sym[-8:]) / 1000)
+        self.st["closed"] = closed_pnls(orders, self.d)
         self.st["rebuilt"] = True
         # daily loss stop: today's closed-trade P/L. Worked out from Alpaca's own fills, because the
         # trade log in this checkout can be older than the morning run's (a queued run checks out the
@@ -642,6 +724,7 @@ class Bot:
             if new: w.writerow(["date", "symbol", "side", "qty", "entry_price", "exit_price", "pnl"])
             w.writerow([self.d, symbol, side, qty, round(entry, 2), round(exit_, 2), round(pnl, 2)])
         self.st["realized"] = self.st.get("realized", 0.0) + pnl
+        self.st.setdefault("closed", []).append(round(pnl, 2))
         log.info("TRADE %s %s x%d entry %.2f exit %.2f P/L $%.2f", symbol, side, qty, entry, exit_, pnl)
         self.alert(lambda: self.exit_text(symbol, qty, entry, exit_, pnl))
 
@@ -797,7 +880,14 @@ class Bot:
         if DAILY_STOP and self.equity and self.st.get("realized", 0.0) <= -DAILY_STOP * self.equity:
             log.info("%s: daily loss stop hit (closed trades %.2f), no new trades today", leg, self.st["realized"])
             self.st[leg + "_done"] = True; self.st[leg + "_stop"] = True; self.save(); return
+        if loss_run_hit(self.st.get("closed") or [], LOSS_RUN):
+            log.info("%s: %d losing trades in a row (%s), no new trades today", leg, LOSS_RUN, self.st["closed"])
+            self.st[leg + "_done"] = True; self.st[leg + "_stop"] = True; self.save(); return
         k, up, S = sig
+        if ZONE_RULE and zone_blocks(getattr(self, "zone", None), up, S):
+            log.info("%s: signal bar %d close %.2f, %s skipped: SPY is %s last week's zone %.2f-%.2f", leg, k, S,
+                     "call" if up else "put", "below" if up else "above", *self.zone)
+            self.st[leg + "_done"] = True; self.save(); return
         cfg = TRIO.get(leg) or RE_LEGS[leg]
         X = S * self.ratio(S)
         K, cp = trio_strike(up, X, cfg["itm"])
@@ -824,11 +914,10 @@ class Bot:
             filled, avg = self.api.work_order(body, [tick(q["mid"] + i * step, True) for i in range(4)])
         if filled:
             self.st[leg] = dict(symbol=sym, qty=filled, fill=avg, open=True, up=up, k=k, strike=K)
-            if leg in RE_LEGS: self.st[leg + "_n"] = self.st.get(leg + "_n", 0) + 1
             self.fill_log(leg + " " + sym, "buy", filled, q["mid"], avg)
             log.info("%s filled %d @ %.2f", leg, filled, avg)
         else:
-            log.info("%s: no fill, skipped for today", leg)
+            log.info("%s: no fill, this signal is skipped", leg)
         self.save()
 
     def trio_name(self, leg):
@@ -882,11 +971,14 @@ class Bot:
             log.warning("could not check what happened to %s: %s", sym, e)
         return 0, None
 
-    def trio_step(self, last):
+    def trio_step(self, last, do):
+        """do = "exit" sells what's due, "entry" takes new signals. Sells run first, so a loss on this bar counts
+        before a new trade on the same bar."""
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
         for leg in TRIO:
             o = self.st.get(leg)
             if not self.st.get(leg + "_done"):
+                if do != "entry": continue
                 if leg == "nb": sig = nb_signal(self.day, self.sigma)
                 elif leg == "nh": sig = nh_signal(self.day)
                 else: sig = fd_signal(self.day, self.prev_close)
@@ -899,7 +991,7 @@ class Bot:
                         log.info("%s: signal bar %s was missed, skipping", leg, sig[0]); self.st[leg + "_done"] = True; self.save()
                     else:
                         self.trio_entry(leg, sig)
-            elif o and o.get("open") and last > o.get("k", -1) and last in self.day.rth:
+            elif do == "exit" and o and o.get("open") and last > o.get("k", -1) and last in self.day.rth:
                 if leg == "nb":
                     if last <= NB_EXIT - 1 and nb_stop(self.day, self.sigma, last, o["up"]):
                         self.trio_exit(leg, f"SPY closed {self.day.rth[last]['c']:.2f} back inside the band/VWAP")
@@ -914,13 +1006,20 @@ class Bot:
             self.ratio(self.day.rth[last]["c"])   # fresh ratio for the settlement estimate
 
     def re_step(self, last):
-        """ORB re-entry legs: walk every completed bar once, in order, like the backtest."""
+        """ORB re-entry legs: walk every completed bar once, in order, like the backtest. A signal the bot doesn't
+        trade (rule, no fill, missed bar) still counts as one of the day's 4 and is followed to its exit as a
+        "ghost", so the next signals are the same ones the backtest takes."""
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
         for leg, cfg in RE_LEGS.items():
-            done = self.st.get(leg + "_scan", (last - 1) if self.st.get("rebuilt") else cfg["nb"] - 1)
+            if leg + "_scan" not in self.st and self.st.get("rebuilt"):   # restarted mid-day
+                n, armed, cur = re_replay(self.day, cfg, last - 1)
+                self.st[leg + "_n"], self.st[leg + "_armed"] = n, armed
+                self.st[leg + "_ghost"] = None if (self.st.get(leg) or {}).get("open") else cur
+                self.st[leg + "_scan"] = max(last - 1, cfg["nb"] - 1)
+            done = self.st.get(leg + "_scan", cfg["nb"] - 1)
             for j in range(done + 1, last + 1):
                 if j not in self.day.rth: continue
-                o = self.st.get(leg)
+                o, ghost = self.st.get(leg), self.st.get(leg + "_ghost")
                 if o and o.get("open"):
                     if j <= o.get("k", -1): continue
                     up = o["up"]; r = or_range(self.day, cfg["nb"])
@@ -931,19 +1030,24 @@ class Bot:
                     elif j >= RE_EXIT - 1:
                         self.trio_exit(leg, "13:30 ET time exit")
                     self.st[leg + "_armed"] = False
+                elif ghost:
+                    r = or_range(self.day, cfg["nb"]); c = self.day.rth[j]["c"]
+                    line = (r[0] if ghost["up"] else r[1]) if r else c
+                    if j >= RE_EXIT - 1 or (c - line) * (1 if ghost["up"] else -1) < 0: self.st[leg + "_ghost"] = None
+                    self.st[leg + "_armed"] = False
                 elif j < cfg["sig_end"] and self.st.get(leg + "_n", 0) < RE_MAX and not self.st.get(leg + "_stop"):
                     side = re_side(self.day, cfg["nb"], j)
                     if side is None: continue
                     if side == 0: self.st[leg + "_armed"] = True
                     elif self.st.get(leg + "_armed", True):
                         self.st[leg + "_armed"] = False
+                        self.st[leg + "_n"] = self.st.get(leg + "_n", 0) + 1
                         if last > j + late_ok:
                             log.info("%s: signal bar %d was missed, waiting for the next one", leg, j)
                         else:
-                            before = self.st.get(leg + "_n", 0)
                             self.trio_entry(leg, (j, side > 0, self.day.rth[j]["c"]))
-                            if self.st.get(leg + "_n", 0) == before:
-                                self.st[leg + "_stop"] = True   # no price or no fill: done for today, like the backtest
+                        if not (self.st.get(leg) or {}).get("open"):
+                            self.st[leg + "_ghost"] = dict(up=side > 0, k=j)
                 self.st[leg + "_scan"] = j
             self.save()
 
@@ -1134,6 +1238,15 @@ class Bot:
                 log.info("history: %d full days, previous close %s, noise band ready: %s", len(hist), self.prev_close, self.sigma is not None)
             except Exception as e:
                 log.warning("history fetch failed (%s): noise band and fade off today", e)
+        self.zone = None
+        if ZONE_RULE and (TRIO or RE_LEGS):
+            try:
+                wk = self.api.last_week_bars(d)
+                self.zone = value_zone(wk) if len(wk) >= 78 else None
+            except Exception as e:
+                log.warning("last week's bars failed (%s)", e)
+            if self.zone: log.info("last week's zone: %.2f to %.2f (no calls below it, no puts above it)", *self.zone)
+            else: log.warning("last week's zone is unknown: the zone rule is off today")
         if phase in ("all", "morning"):
             while et_now() < at(d, 9, 30, ): time.sleep(10)
             self.flatten_shares()
@@ -1168,8 +1281,9 @@ class Bot:
         log.info("bar %s close %.2f", b["t"].strftime("%H:%M"), b["c"])
         if self.cut is not None and last >= self.cut:
             self.early_close_exit(last); return
-        if TRIO: self.trio_step(last)
+        if TRIO: self.trio_step(last, "exit")
         if RE_LEGS: self.re_step(last)
+        if TRIO: self.trio_step(last, "entry")
         late_ok = 1 if getattr(self.api, "feed", "sip") == "sip" else 2
         for leg, cfg in OR_LEGS.items():
             if not self.st.get(leg + "_done") and last < SIG_END:

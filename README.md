@@ -1,13 +1,13 @@
 # One paper account, two bots (from Dec 23 2026)
 
-Strategy name: **KARP** (KARL with a 20% limit; Murray, Dec 23 2026). Backtest $10k Mar 7 2024 → median ~$478k by Dec 18 2026 ($298k–$581k), worst drop ~−42 to −46%. (15% version with 1.95: ~$372k, −38%.)
+Strategy name: **KARP**. From Dec 28 2026 the SPY options are $3 in the money (was $7 to $9), with smaller sizes and two rules that skip trades (Murray, Dec 26 2026). Backtest with corrected option prices, $10k Mar 7 2024 to Dec 24 2026: median ~$481k ($363k–$610k), worst drop ~−41%. The version before it: ~$179k in the same test.
 
 | Bot | File / workflow | Trades | Order ids |
 |---|---|---|---|
-| SPY Trio | `master_bot.py` / "Master Strategy bot (paper)" | SPY 0DTE options: noise band, new day high, 15-min ORB re-entry, 7.5% of the balance each (1 contract allowed up to 12.5%). Buys at the ask, everything sold by 12:42 PM PT (before Alpaca's 0DTE sell-out). 5% daily loss stop. | `ms...` |
+| SPY Trio | `master_bot.py` / "Master Strategy bot (paper)" | SPY 0DTE options: noise band (6% of the balance), 15-min ORB re-entry (3%), new day high (1.5%), each $3 in the money, 1 contract allowed up to 12.5%. **Last week's zone:** the price band that held 70% of last week's SPY volume; no calls while SPY is below it, no puts while SPY is above it (`ZONE_RULE`=0 turns it off). **Three losses:** after 3 losing option trades in a row in a day, no new ones that day (`LOSS_RUN`=0 turns it off). Buys at the ask, everything sold by 12:42 PM PT (before Alpaca's 0DTE sell-out). 5% daily loss stop. | `ms...` |
 | Night & Day v2 | `night_day_bot.py` / "Night & Day v2 bot" | QQQ day trades (0.83x the balance per unit, held to 3:55 PM ET with no VWAP exit; `ND_VWAP_EXIT`=1 brings the old exit back; sold before the overnight buy, and no overnight hold if that sale fails) and SMH/SOXL overnight holds, a flat 2.55x the balance every uptrend night (`ND_NIGHT_MAX`=2.63 before the 0.97 cushion, `ND_NIGHT_FLAT`): worst night in the 3-year backtest = a 20% loss. Holds are sold in the opening auction, except on red mornings (priced below the buy price at 9:26 ET): then at market at 9:35 ET (`ND_RED_WAIT`=0 turns this off) | `nd-...` |
 
-Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests for Night & Day: `python -m pytest tests_nd`.
+Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests: `python -m pytest tests_ms tests_nd`.
 
 ---
 
@@ -15,7 +15,7 @@ Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/`
 
 The bot trades the Master Strategy every weekday on an Alpaca **paper** account. It runs on GitHub Actions, so no computer needs to be on.
 
-## What it does each day (Pacific time): 5-Leg Safe (v9, from Dec 22 2026)
+## Older version, no longer running: 5-Leg Safe (v9, Dec 22 2026)
 
 The bot trades **XSP** options (mini-SPX, 1/10 the size of SPX, cash-settled). Signals come from SPY's 5-minute chart. Each trade puts 10% of the start-of-day balance into premium, at most 25 contracts.
 
