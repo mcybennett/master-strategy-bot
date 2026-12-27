@@ -11,6 +11,20 @@ Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/`
 
 ---
 
+# Nasdaq breakout bot (separate, off by default)
+
+`nasdaq_breakout_bot.py` / "Nasdaq breakout bot (paper)" is not part of KARP. It trades QQQ shares, long and short, from 5-minute candles (rules from a YouTube video Murray sent, Dec 26 2026).
+
+- **In:** at a candle close between 6:40 AM and 12:00 PM PT, when the price is above a rising 50-candle average, above the high of the last 8 candles, moving cleanly (efficiency ratio above 0.4 over 20 candles) and outside its usual 14-day range for that time. All mirrored for shorts.
+- **Out:** a stop 2 average candle ranges away, resting at Alpaca, or 12:55 PM PT.
+- **Size:** 1% of the balance at risk (`NQ_RISK`), never more than 1.94x the balance in shares. The size limit usually applies first.
+- **Skips:** half days, and signals seen more than a minute late.
+- **Backtest,** 2 cents a share worse fills, 1 in 10 signals missed, median of 400 runs from $10k: 2026 $11,564 (holding QQQ: about $11,080); Mar 7 2024 to Dec 24 2026 $14,784 (holding QQQ: about $15,510). Worst drop about 10%.
+
+**It needs a paper account of its own.** KARP also trades QQQ, and Alpaca keeps one QQQ position per account. The bot stops if it finds other trades in the account. To turn it on: make a new paper account, add its keys as the repository secrets `NQ_APCA_API_KEY_ID` and `NQ_APCA_API_SECRET_KEY`, and add the repository **variable** `NASDAQ_BOT` = `on`. Logs: `logs/nasdaq/`. Tests: `python -m pytest tests_nq`.
+
+---
+
 # Master Strategy bot (Alpaca paper trading)
 
 The bot trades the Master Strategy every weekday on an Alpaca **paper** account. It runs on GitHub Actions, so no computer needs to be on.
