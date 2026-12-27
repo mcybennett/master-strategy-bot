@@ -23,6 +23,11 @@ class FakeAlpaca(nd.Alpaca):
         self.partial_next = False  # the next market order fills by half
         self.refuse_opg = False
         self.max_margin = 0.0
+        self.candle = None         # today's 3:50 PM ET candle of SPY: (open, high, low, close)
+        self.spx, self.spx_official = 7340.0, None   # SPX level now, and its official close once known
+        self.spread = 0.3          # bid-ask spread of SPX options
+        self.limit_fills = []      # shares each coming limit order fills (empty: all of it)
+        self.refuse_options = False
         self.refuse_above = None   # refuses day orders with more shares than this
 
     def now(self):
@@ -43,8 +48,15 @@ class FakeAlpaca(nd.Alpaca):
 
     def last(self, symbol):
         """Last price seen by now: the close of the bar that just ended."""
+        if nd.is_option(symbol):
+            return self._option(symbol)
         day, j = self._bar(symbol)
         return day[min(j, 78) - 1]["c"] if j > 0 else day[0]["o"]
+
+    def _option(self, symbol):
+        """Middle price: value if settled now, plus $2.50 at the money and less further away."""
+        away = (self.spx - int(symbol[-8:]) / 1000) * (1 if symbol[-9] == "C" else -1)
+        return max(away, 0) + max(2.5 - abs(away) / 10, 0.05)
 
     def _auction(self):
         for o in self.book:
@@ -55,19 +67,41 @@ class FakeAlpaca(nd.Alpaca):
 
     def _fill(self, o, price, qty):
         sign = 1 if o["side"] == "buy" else -1
-        self.cash -= sign * qty * price
+        self.cash -= sign * qty * price * (100 if nd.is_option(o["symbol"]) else 1)
         self.pos[o["symbol"]] = self.pos.get(o["symbol"], 0) + sign * qty
         assert self.pos[o["symbol"]] >= 0 or o["symbol"] == "QQQ", "sold shares it did not have"
         if not self.pos[o["symbol"]]:
             del self.pos[o["symbol"]]
         o.update(filled_qty=str(qty), filled_avg_price=str(price), filled_at=iso(self.clock),
                  status="filled" if qty == int(o["qty"]) else "partially_filled")
-        need = {"SOXL": 0.75}  # share of a position Alpaca wants as margin; 50% for the rest
-        margin = sum(abs(q) * self.last(s) * need.get(s, 0.5) for s, q in self.pos.items())
+        need = {"SOXL": 0.75}  # share of a position Alpaca wants as margin; 50% for the rest, 100% for options
+        margin = sum(abs(q) * self.last(s) * (100 if nd.is_option(s) else need.get(s, 0.5)) for s, q in self.pos.items())
         self.max_margin = max(self.max_margin, margin / max(self.equity(), 1))
 
     def equity(self):
-        return self.cash + sum(q * self.last(s) for s, q in self.pos.items())
+        return self.cash + sum(q * self.last(s) * (100 if nd.is_option(s) else 1) for s, q in self.pos.items())
+
+    def start_equity(self):
+        return self.equity()
+
+    def option_quotes(self, symbols):
+        return {s: (self._option(s) - self.spread / 2, self._option(s) + self.spread / 2) for s in symbols}
+
+    def spx_close(self, day):
+        return self.spx_official if self.clock >= nd.at(day, 16, 0) else None
+
+    def submit_limit(self, symbol, side, qty, client_id, price):
+        assert self.order(client_id) is None, "same order sent twice"
+        if self.refuse_options:
+            raise nd.ApiError(403, "insufficient options buying power")
+        o = {"id": str(len(self.book)), "client_order_id": client_id, "symbol": symbol, "side": side,
+             "qty": str(qty), "time_in_force": "day", "status": "new", "filled_qty": "0", "limit_price": price,
+             "filled_avg_price": None, "filled_at": None, "submitted_at": iso(self.clock)}
+        self.book.append(o)
+        n = min(self.limit_fills.pop(0), qty) if self.limit_fills else qty
+        if n:
+            self._fill(o, price, n)
+        return dict(o)
 
     def positions(self):
         return dict(self.pos)
@@ -106,6 +140,9 @@ class FakeAlpaca(nd.Alpaca):
     def bars(self, symbol, timeframe, start, end, feed):
         limit = self.clock - dt.timedelta(minutes=15) if feed == "sip" else self.clock
         assert end <= limit, "asked for prices the free plan does not give yet"
+        if symbol == "SPY":
+            assert (timeframe, self.clock >= end) == ("1Min", True), "the 3:50 candle is not finished yet"
+            return [{**dict(zip("ohlc", self.candle)), "t": iso(start)}] if self.candle else []
         if timeframe == "1Day":
             return [{"c": c} for d, c in sorted(self.daily[symbol].items()) if start.date() <= d <= end.date()]
         out = []
@@ -119,4 +156,6 @@ class FakeAlpaca(nd.Alpaca):
         return out
 
     def snapshot(self, symbol):
+        if symbol == "SPY":
+            return {"latestTrade": {"p": self.spx / 10.04, "t": iso(self.clock)}}
         return {"latestTrade": {"p": self.last(symbol), "t": iso(self.clock)}}

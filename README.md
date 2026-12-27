@@ -7,6 +7,14 @@ Strategy name: **KARP**. From Dec 28 2026 the SPY options are $3 in the money (w
 | SPY Trio | `master_bot.py` / "Master Strategy bot (paper)" | SPY 0DTE options: noise band (6% of the balance), 15-min ORB re-entry (3%), new day high (1.5%), each $3 in the money, 1 contract allowed up to 12.5%. **Last week's zone:** the price band that held 70% of last week's SPY volume; no calls while SPY is below it, no puts while SPY is above it (`ZONE_RULE`=0 turns it off). **Three losses:** after 3 losing option trades in a row in a day, no new ones that day (`LOSS_RUN`=0 turns it off). Buys at the ask, everything sold by 12:42 PM PT (before Alpaca's 0DTE sell-out). 5% daily loss stop. | `ms...` |
 | Night & Day v2 | `night_day_bot.py` / "Night & Day v2 bot" | QQQ day trades (0.83x the balance per unit, held to 3:55 PM ET with no VWAP exit; `ND_VWAP_EXIT`=1 brings the old exit back; sold before the overnight buy, and no overnight hold if that sale fails) and SMH/SOXL overnight holds, a flat 2.55x the balance every uptrend night (`ND_NIGHT_MAX`=2.63 before the 0.97 cushion, `ND_NIGHT_FLAT`): worst night in the 3-year backtest = a 20% loss. Holds are sold in the opening auction, except on red mornings (priced below the buy price at 9:26 ET): then at market at 9:35 ET (`ND_RED_WAIT`=0 turns this off) | `nd-...` |
 
+**3:50 candle rules (from Dec 28 2026, in `night_day_bot.py`; Murray, Dec 27 2026).** They read SPY's one-minute candle that starts at 3:50 PM ET (12:50 PM PT). It is strong when its body is at least 70% of its range.
+
+- **Skip:** after a strong up candle, no SMH/SOXL is bought that night. `ND_SKIP_350`=0 turns it off.
+- **SPX trade:** after a strong candle up or down, at 12:51 PM PT the bot buys same-day SPXW calls (up) or puts (down) about 10 points in the money, and holds them to the cash settlement at the close. Size: 5% of the day's starting balance, or 1 contract if it costs at most 12.5%; never over 25. The whole premium can be lost. The premium comes out of that night's chip size. Order ids `nd-DATE-spx-0` to `-2`. `ND_SPX_350`=0 turns it off.
+- **Data:** the free plan only has the IEX exchange's candle, which differs from the full-market one on some days. Backtest, $10k Mar 7 2024 to Dec 24 2026, median of 400 runs: ~$744k (worst drop -48%) on full-market candles, ~$589k (-51%) on IEX candles, ~$428k (-43%) without the rules. `DATA_FEED`=`sip` uses the full-market candle and real option quotes (needs Alpaca's paid plan; without it, the candle cannot be read and neither rule acts).
+
+The switches are repository variables (Settings → Secrets and variables → Actions → Variables).
+
 Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests: `python -m pytest tests_ms tests_nd`.
 
 ---

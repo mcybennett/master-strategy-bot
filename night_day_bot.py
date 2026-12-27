@@ -8,12 +8,17 @@ Day:   every half hour (7:00 AM to 12:00 PM PT) look at QQQ. If the price is out
        or short it (down) with 1x the balance. A second unit of the same size uses 1.5x the usual
        range. A unit is closed when a half-hour check shows the price back across VWAP, or at
        12:55 PM PT.
+3:50:  (Dec 28 2026) SPY's one-minute candle that starts at 3:50 PM ET (12:50 PM PT) is "strong" when
+       its body is at least 70% of its range. Strong up: no chips are bought that night. Strong up or
+       down: at 3:51 buy same-day SPX options about 10 points in the money in the candle's direction,
+       held to the cash settlement at the 4:00 PM close.
 
 The bot keeps no state of its own. Everything it needs to know (what it holds, what it already
 did today) is read back from Alpaca's orders, so a restart or a stale checkout cannot confuse it.
 """
 import csv
 import datetime as dt
+import math
 import os
 import statistics
 import sys
@@ -58,6 +63,18 @@ RED_WAIT = os.environ.get("ND_RED_WAIT", "1") == "1"
 # ND_VWAP_EXIT=1 brings the old exit back (sell at a half-hour check that is across VWAP).
 VWAP_EXIT = os.environ.get("ND_VWAP_EXIT", "0") == "1"
 RED_WAIT_MIN = 5
+# The 3:50 PM ET candle rules. ND_SKIP_350=0 / ND_SPX_350=0 switch them off, one by one.
+SKIP_350 = os.environ.get("ND_SKIP_350", "1") == "1"   # no chip night after a strong up candle
+SPX_350 = os.environ.get("ND_SPX_350", "1") == "1"     # buy SPX options after a strong candle
+BODY_350 = 0.70                    # a strong candle: body / range, prices in whole cents
+SPX_PCT, SPX_ONE_LOT = 0.05, 0.125 # premium as a share of the start-of-day balance; 1 contract may cost up to 12.5%
+SPX_MAX_QTY, SPX_ITM = 25, 10
+SPX_LIMITS = (0, 0.20, 0.50)       # limit prices tried in turn, above the first ask
+SPX_WAIT = 6                       # seconds per limit price
+SPX_MAX_SPREAD = 0.15              # no trade when the ask is over 15% above the middle price
+# iex = free plan (one exchange, so its candle differs from the full-market one on some days);
+# sip = Alpaca's paid plan: full-market candle and real option quotes.
+FEED = os.environ.get("DATA_FEED") or "iex"
 
 
 def at(day, hour, minute, second=0):
@@ -112,6 +129,41 @@ def night_size(gaps):
     return single * CUSHION, triple * CUSHION
 
 
+def candle_body(bar):
+    """Body / range of a price bar, above zero for an up candle. Whole cents, as in the backtest."""
+    o, h, l, c = (round(bar[k] * 100) for k in "ohlc")
+    return (c - o) / (h - l) if h > l else 0.0
+
+
+def strong(body):
+    """1 for a strong up candle, -1 for a strong down one, 0 for the rest (or no candle)."""
+    if body is None or abs(body) < BODY_350 - 1e-9:
+        return 0
+    return 1 if body > 0 else -1
+
+
+def spx_symbol(day, side, strike):
+    return f"SPXW{day:%y%m%d}{'C' if side > 0 else 'P'}{int(strike) * 1000:08d}"
+
+
+def spx_strike(side, level):
+    """The 5-point strike nearest to SPX_ITM points in the money."""
+    if side > 0:
+        return 5 * math.floor((level - SPX_ITM + 2.5) / 5)
+    return 5 * math.ceil((level + SPX_ITM - 2.5) / 5)
+
+
+def spx_contracts(balance, price):
+    n = min(int(balance * SPX_PCT // (price * 100)), SPX_MAX_QTY)
+    return 1 if n < 1 and price * 100 <= SPX_ONE_LOT * balance else n
+
+
+def spx_tick(price):
+    """SPX options trade in $0.10 steps from $3 up and $0.05 below. Rounds up."""
+    step = 0.10 if price >= 3 else 0.05
+    return round(math.ceil(round(price / step, 6)) * step, 2)
+
+
 # ---------------------------------------------------------------- Alpaca
 
 class ApiError(Exception):
@@ -156,6 +208,11 @@ class Alpaca:
     def equity(self):
         return float(self.call("GET", TRADE_URL + "/v2/account")["equity"])
 
+    def start_equity(self):
+        """The balance at the last close."""
+        a = self.call("GET", TRADE_URL + "/v2/account")
+        return float(a.get("last_equity") or a["equity"])
+
     def positions(self):
         """Shares per symbol, below zero for a short."""
         return {p["symbol"]: int(float(p["qty"])) for p in self.call("GET", TRADE_URL + "/v2/positions")}
@@ -186,6 +243,11 @@ class Alpaca:
         return self.call("POST", TRADE_URL + "/v2/orders", json={
             "symbol": symbol, "side": side, "qty": str(qty), "type": "market",
             "time_in_force": tif, "client_order_id": client_id})
+
+    def submit_limit(self, symbol, side, qty, client_id, price):
+        return self.call("POST", TRADE_URL + "/v2/orders", json={
+            "symbol": symbol, "side": side, "qty": str(qty), "type": "limit", "limit_price": f"{price:.2f}",
+            "time_in_force": "day", "client_order_id": client_id})
 
     def cancel(self, order_id):
         try:
@@ -220,6 +282,31 @@ class Alpaca:
 
     def snapshot(self, symbol):
         return self.call("GET", f"{DATA_URL}/v2/stocks/{symbol}/snapshot", params={"feed": "iex"})
+
+    def option_quotes(self, symbols):
+        """{symbol: (bid, ask)} for the contracts that have both."""
+        j = self.call("GET", f"{DATA_URL}/v1beta1/options/quotes/latest", tries=2, params={
+            "symbols": ",".join(symbols), "feed": "opra" if FEED == "sip" else "indicative"})
+        return {s: (q["bp"], q["ap"]) for s, q in (j.get("quotes") or {}).items()
+                if (q.get("bp") or 0) > 0 and (q.get("ap") or 0) >= q["bp"]}
+
+    def spx_close(self, day):
+        """The official SPX close of `day` from Yahoo, or None while it is not known. Only for the log:
+        Alpaca settles the options itself."""
+        try:
+            r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC?range=1mo&interval=1d",
+                             headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+            j = r.json()["chart"]["result"][0]
+            if day == self.now().date():
+                m = j["meta"]
+                t = dt.datetime.fromtimestamp(m["regularMarketTime"], ET)
+                return float(m["regularMarketPrice"]) if t >= at(day, 16, 0) else None
+            for t, c in zip(j["timestamp"], j["indicators"]["quote"][0]["close"]):
+                if c and dt.datetime.fromtimestamp(t, ET).date() == day:
+                    return round(float(c), 2)
+        except Exception as e:
+            print(f"SPX close lookup failed ({type(e).__name__})")
+        return None
 
 
 def parse(ts):
@@ -317,6 +404,7 @@ class Bot:
         self.ds = day.strftime("%Y%m%d")
         self.prev = max(d for d in sessions if d < day)
         self.history = None
+        self.body = None        # body of today's 3:50 candle, once known
 
     def log(self, msg):
         now = self.api.now()
@@ -563,16 +651,187 @@ class Bot:
             raise RuntimeError(f"{NIGHT_1X}: prices are missing for some days")
         return [first[b] / last[a] - 1 for a, b in zip(days, days[1:])]
 
+    # ---- the 3:50 PM ET candle
+
+    def candle_350(self):
+        """Body of today's 3:50 candle, or None if it can't be read. Waits up to 20 seconds for it."""
+        while self.body is None:
+            try:
+                rows = self.api.bars("SPY", "1Min", at(self.day, 15, 50), at(self.day, 15, 50, 59), FEED)
+            except ApiError as e:
+                self.log(f"3:50 candle not read: {e}")
+                return None
+            rows = [b for b in rows if parse(b["t"]) == at(self.day, 15, 50)]
+            if rows:
+                b = rows[0]
+                self.body = candle_body(b)
+                name = {1: "strong up", -1: "strong down", 0: "not strong"}[strong(self.body)]
+                self.log(f"3:50 candle ({FEED}): open {b['o']:.2f} high {b['h']:.2f} low {b['l']:.2f} "
+                         f"close {b['c']:.2f}, body {self.body:+.0%}: {name}")
+            elif self.api.now() >= at(self.day, 15, 51, 22):
+                self.log("no 3:50 candle came through")
+                return None
+            else:
+                self.api.sleep(2)
+        return self.body
+
+    def spx_orders(self, orders, ds=None):
+        base = f"{TAG}-{ds or self.ds}-spx-"
+        return [o for k, o in orders.items() if k.startswith(base)]
+
+    def spx_level(self):
+        """SPX now, from the prices of SPX calls and puts (call - put + strike)."""
+        guess = price_now(self.api, "SPY") * 10.03
+        mid = 5 * round(guess / 5)
+        strikes = range(mid - 30, mid + 31, 5)
+        q = self.api.option_quotes([spx_symbol(self.day, s, k) for k in strikes for s in (1, -1)])
+        best = None
+        for k in strikes:
+            c, p = (q.get(spx_symbol(self.day, s, k)) for s in (1, -1))
+            if c and p:
+                diff = (sum(c) - sum(p)) / 2
+                if best is None or abs(diff) < abs(best[1]):
+                    best = k, diff
+        if best is None:
+            raise RuntimeError("no SPX option quotes")
+        level = best[0] + best[1]
+        if abs(level / guess - 1) > 0.01:
+            raise RuntimeError(f"SPX level {level:.0f} does not fit SPY")
+        return level
+
+    def buy_spx(self):
+        """Strong 3:50 candle: buy same-day SPX options in its direction. Held to settlement."""
+        sent = self.spx_orders(self.mine())
+        for o in sent:   # left behind by a run that was killed
+            if o["status"] not in DONE:
+                self.api.cancel(o["id"])
+        if sent or self.api.now() >= at(self.day, 15, 52, 30):
+            return
+        side = strong(self.candle_350())
+        if not side:
+            return
+        for n in range(3):   # a missing quote is usually momentary
+            try:
+                symbol = spx_symbol(self.day, side, spx_strike(side, self.spx_level()))
+                quote = self.api.option_quotes([symbol]).get(symbol)
+                if quote:
+                    break
+            except RuntimeError as e:
+                if n == 2:
+                    raise
+                self.log(f"trying again: {e}")
+            self.api.sleep(3)
+        if not quote:
+            self.log(f"no SPX trade: no quote for {symbol}")
+            return
+        bid, ask = quote
+        if ask > (bid + ask) / 2 * (1 + SPX_MAX_SPREAD):
+            self.log(f"no SPX trade: {symbol} quote too wide ({bid:.2f} / {ask:.2f})")
+            return
+        balance = self.api.start_equity()
+        want = spx_contracts(balance, ask)
+        if want < 1:
+            self.log(f"no SPX trade: one {symbol} at {ask:.2f} costs over {SPX_ONE_LOT:.1%} of ${balance:,.0f}")
+            return
+        self.log(f"buying {want} {symbol}, bid {bid:.2f} ask {ask:.2f}")
+        got, paid = 0, 0.0
+        for n, extra in enumerate(SPX_LIMITS):
+            if got >= want or self.api.now() >= at(self.day, 15, 53, 30):
+                break
+            price = spx_tick(ask + extra)
+            if spx_contracts(balance, price) < 1:
+                break
+            cid = f"{TAG}-{self.ds}-spx-{n}"
+            try:
+                o = self.api.submit_limit(symbol, "buy", want - got, cid, price)
+            except ApiError as e:
+                o = self.api.order(cid)   # a repeat after a lost answer is refused, but the first one counts
+                if o is None:
+                    self.log(f"ORDER REFUSED buy {want - got} {symbol}: {e}")
+                    telegram(f"Alpaca refused the SPX option order (3:50 candle). {got} bought.")
+                    break
+            waited = 0
+            while o["status"] not in DONE and waited < SPX_WAIT:
+                self.api.sleep(1)
+                waited += 1
+                o = self.api.order(cid) or o
+            if o["status"] not in DONE:
+                self.api.cancel(o["id"])
+                for _ in range(5):   # it may still fill until the cancel is confirmed
+                    self.api.sleep(1)
+                    o = self.api.order(cid) or o
+                    if o["status"] in DONE:
+                        break
+                else:
+                    self.log(f"cancel of {cid} not confirmed: no further order")
+                    got, paid = got + self.filled(o), paid + self.filled(o) * float(o["filled_avg_price"] or 0)
+                    break
+            got, paid = got + self.filled(o), paid + self.filled(o) * float(o["filled_avg_price"] or 0)
+        if got:
+            self.log(f"BOUGHT {got} {symbol} at {paid / got:.2f}, held to the 4:00 settlement [3:50 candle]")
+            telegram(f"Bought {got} SPX {symbol[-8:-3].lstrip('0')} {'call' if side > 0 else 'put'} at "
+                     f"${paid / got:.2f} (3:50 candle), held to the 1:00 PM PT close")
+        else:
+            self.log(f"NOT FILLED: {symbol} [3:50 candle]")
+
+    def spx_cost(self):
+        return sum(self.filled(o) * float(o["filled_avg_price"] or 0) * 100 for o in self.spx_orders(self.mine())
+                   if self.filled(o))
+
+    def spx_rows(self, orders, known):
+        """Trade-log rows of settled SPX trades whose day is not in `known` yet."""
+        rows = []
+        for ds in sorted({k.split("-")[1] for k in orders if k.split("-")[2] == "spx"}):
+            day = dt.datetime.strptime(ds, "%Y%m%d").date()
+            fills = [o for o in self.spx_orders(orders, ds) if self.filled(o)]
+            if not fills or str(day) in known or self.api.now() < at(day, 16, 0):
+                continue
+            close = self.api.spx_close(day)
+            if close is None:
+                self.log(f"the SPX close of {day} is not known yet: that trade is logged by a later run")
+                continue
+            symbol = fills[0]["symbol"]
+            call, strike = symbol[-9] == "C", int(symbol[-8:]) / 1000
+            n = sum(self.filled(o) for o in fills)
+            entry = sum(self.filled(o) * float(o["filled_avg_price"]) for o in fills) / n
+            value = max(close - strike if call else strike - close, 0)
+            pnl = round(n * (value - entry) * 100, 2)
+            name = f"{strike:g} {'call' if call else 'put'}"
+            rows.append({"date": str(day), "symbol": f"SPXW {name} (3:50 candle)", "side": "long", "qty": n,
+                         "entry_price": round(entry, 4), "exit_price": round(value, 4), "pnl": pnl})
+            self.log(f"SETTLED {n} SPXW {name} at {value:.2f} (SPX close {close:.2f}), P/L ${pnl:.2f} before fees")
+            telegram(f"SPX {name} settled at ${value:.2f}: {'+' if pnl >= 0 else '-'}${abs(pnl):.2f}")
+        return rows
+
+    def wait_for_spx_close(self):
+        """After an SPX trade: wait until its settlement price is known and steady, 15 minutes at most."""
+        if not self.spx_cost():
+            return
+        self.wait_until(at(self.day, 16, 1))
+        last = None
+        while self.api.now() < at(self.day, 16, 15):
+            now = self.api.spx_close(self.day)
+            if now is not None and now == last:
+                return
+            last = now
+            self.api.sleep(60)
+
     def buy_night(self):
         base = f"{TAG}-{self.ds}-night-"
         if any(k.startswith(base) for k in self.mine()):
+            return
+        if SKIP_350 and strong(self.candle_350()) > 0:
+            self.log("strong up candle at 3:50: no chips tonight")
+            telegram("No overnight chips tonight: strong up candle at 12:50 PM PT.")
             return
         if not self.uptrend():
             self.log("chips are below their 200-day average: staying in cash tonight")
             return
         single, triple = night_size(self.night_gaps())
         self.log(f"overnight size: {single:.2f}x {NIGHT_1X} + {triple:.2f}x {NIGHT_3X}")
+        # Chips use all of the overnight margin, so an SPX trade's premium comes out of their size.
         equity = self.api.equity()
+        equity = max(equity - self.spx_cost(), 0) if self.api.now() < at(self.day, 16, 0) else equity
         for symbol, size in ((NIGHT_1X, single), (NIGHT_3X, triple)):
             if size > 0:
                 self.open(symbol, 1, size * equity, base + symbol, "overnight hold")
@@ -607,13 +866,14 @@ class Bot:
         rows = [r for r in rows if r["date"] >= first]
         old = []
         if os.path.exists(path):
-            with open(path) as f:
-                old = [r for r in csv.DictReader(f) if r["date"] < first]
+            with open(path) as f:   # settled SPX trades have no closing order, so their rows are kept
+                old = [r for r in csv.DictReader(f) if r["date"] < first or r["symbol"].startswith("SPXW")]
+        rows += self.spx_rows(orders, {r["date"] for r in old if r["symbol"].startswith("SPXW")})
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(path, "w", newline="") as f:
             w = csv.DictWriter(f, cols)
             w.writeheader()
-            w.writerows(old + sorted(rows, key=lambda r: r["date"]))
+            w.writerows(sorted(old + rows, key=lambda r: r["date"]))
 
     def wait_until(self, when):
         while True:
@@ -648,6 +908,13 @@ class Bot:
                 return
             self.wait_until(due)
             self.check(j)
+        if SPX_350:
+            self.wait_until(at(self.day, 15, 51, 2))
+            try:
+                self.buy_spx()
+            except Exception as e:   # never let this stop the 3:55 sales and buys
+                self.log(f"SPX trade stopped: {type(e).__name__} {e}")
+                telegram("The SPX trade (3:50 candle) stopped with an error. Check the account for an SPX option.")
         self.wait_until(at(self.day, 15, 55))
         self.close_day()
         # The QQQ sale must be done before the overnight buy, or the two would share buying power.
@@ -657,6 +924,7 @@ class Bot:
             telegram(f"No overnight hold tonight: the {DAY_FUND} day trade could not be closed. Check the account.")
         else:
             self.buy_night()
+        self.wait_for_spx_close()
         self.save_trades()
         self.log(f"done for today. Balance ${self.api.equity():,.2f}")
 

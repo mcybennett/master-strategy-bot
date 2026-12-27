@@ -255,3 +255,162 @@ def test_margin_stays_inside_alpacas_limit(make):
     api = make(rally)
     run(api)
     assert 0.8 < api.max_margin <= 1
+
+
+# ---- the 3:50 PM ET candle
+
+UP, DOWN, WEAK = (734.00, 734.52, 733.98, 734.50), (734.50, 734.52, 733.98, 734.00), (734.00, 734.52, 733.98, 734.30)
+SPX_ID = f"nd-{TODAY:%Y%m%d}-spx-"
+
+
+def spx(api):
+    return [o for o in api.book if o["client_order_id"].startswith(SPX_ID)]
+
+
+def chips(api):
+    return {o["symbol"]: int(o["filled_qty"]) for o in api.book if "-night-" in o["client_order_id"]}
+
+
+def log_rows():
+    with open(f"{nd.LOG_DIR}/trades.csv") as f:
+        return list(nd.csv.DictReader(f))
+
+
+def test_candle_and_strike_rules():
+    bar = lambda *x: dict(zip("ohlc", x))
+    assert nd.candle_body(bar(10, 11, 10, 10.7)) == pytest.approx(0.7) and nd.strong(nd.candle_body(bar(10, 11, 10, 10.7))) == 1
+    assert nd.strong(nd.candle_body(bar(10.7, 11, 10, 10))) == -1 and nd.strong(0.69) == 0 == nd.strong(None)
+    assert nd.candle_body(bar(10, 10, 10, 10)) == 0
+    assert nd.spx_symbol(TODAY, 1, 7330) == f"SPXW{TODAY:%y%m%d}C07330000"
+    for level, call, put in ((7340, 7330, 7350), (7342.4, 7330, 7350), (7342.6, 7335, 7355), (7337.4, 7325, 7345)):
+        assert (nd.spx_strike(1, level), nd.spx_strike(-1, level)) == (call, put)
+    assert nd.spx_contracts(10000, 12.5) == 1 and nd.spx_contracts(10000, 12.6) == 0
+    assert nd.spx_contracts(100000, 12.5) == 4 and nd.spx_contracts(10 ** 7, 12.5) == 25
+    assert nd.spx_tick(11.62) == 11.7 and nd.spx_tick(11.6) == 11.6 and nd.spx_tick(2.51) == 2.55
+
+
+def test_strong_up_buys_a_call_and_skips_the_chips(make):
+    api = make()
+    api.candle, api.spx_official = UP, 7348.0
+    run(api)
+    (o,) = spx(api)
+    assert o["symbol"] == f"SPXW{TODAY:%y%m%d}C07330000" and int(o["filled_qty"]) == 1
+    assert nd.at(TODAY, 15, 51) <= nd.parse(o["submitted_at"]) < nd.at(TODAY, 15, 51, 30)
+    assert not chips(api)
+    (row,) = [r for r in log_rows() if r["symbol"].startswith("SPXW")]
+    assert row["symbol"] == "SPXW 7330 call (3:50 candle)" and float(row["exit_price"]) == 18
+    assert float(row["pnl"]) == pytest.approx((18 - float(o["filled_avg_price"])) * 100)
+
+
+def test_strong_down_buys_a_put_and_shrinks_the_chips(make):
+    plain, api = make(), make()
+    run(plain)
+    api.candle, api.spx_official = DOWN, 7360.0
+    run(api)
+    (o,) = spx(api)
+    assert o["symbol"] == f"SPXW{TODAY:%y%m%d}P07350000"
+    cost = float(o["filled_avg_price"]) * 100
+    for s in ("SMH", "SOXL"):
+        assert chips(api)[s] == pytest.approx(chips(plain)[s] * (1 - cost / 10000), abs=2)
+    assert api.max_margin <= 1
+    assert [float(r["pnl"]) for r in log_rows()] == [pytest.approx(-cost)]   # settled worthless
+
+
+def test_the_option_fits_next_to_two_qqq_units(make):
+    api = make(rally)
+    api.candle = DOWN
+    run(api)
+    assert spx(api) and "QQQ" not in api.pos and chips(api) and api.max_margin <= 1
+
+
+@pytest.mark.parametrize("candle", [WEAK, None])
+def test_no_strong_candle_changes_nothing(make, candle):
+    plain, api = make(rally), make(rally)
+    run(plain)
+    api.candle = candle
+    run(api)
+    assert not spx(api) and api.book == plain.book
+
+
+def test_each_rule_has_its_own_switch(make, monkeypatch):
+    monkeypatch.setattr(nd, "SPX_350", False)
+    api = make()
+    api.candle = UP
+    run(api)
+    assert not spx(api) and not chips(api)
+    monkeypatch.setattr(nd, "SPX_350", True)
+    monkeypatch.setattr(nd, "SKIP_350", False)
+    api = make()
+    api.candle = UP
+    run(api)
+    assert spx(api) and chips(api)
+
+
+@pytest.mark.parametrize("fault", ["refused", "wide", "expensive", "no fill", "crash"])
+def test_a_failed_spx_trade_never_stops_the_355_orders(make, monkeypatch, fault):
+    api = make(rally)
+    api.candle = DOWN
+    if fault == "refused":
+        api.refuse_options = True
+    elif fault == "wide":
+        api.spread = 5
+    elif fault == "expensive":
+        monkeypatch.setattr(nd, "SPX_ONE_LOT", 0.10)
+    elif fault == "no fill":
+        api.limit_fills = [0, 0, 0]
+    else:
+        api.option_quotes = lambda symbols: 1 / 0
+    run(api)
+    assert not any(int(o["filled_qty"]) for o in spx(api)) and "QQQ" not in api.pos and chips(api)
+    assert all(o["status"] in nd.DONE for o in api.book)
+
+
+def test_partial_fills_add_up(make):
+    api = make()
+    api.cash = 100000.0
+    api.candle, api.spx_official, api.limit_fills = DOWN, 7340.0, [1, 0]
+    run(api)
+    a, b, c = spx(api)
+    want = nd.spx_contracts(100000, 11.7)
+    assert (int(a["filled_qty"]), int(b["filled_qty"]), int(c["filled_qty"])) == (1, 0, want - 1)
+    assert [r["qty"] for r in log_rows()] == [str(want)]
+
+
+def test_a_killed_run_does_not_buy_twice_and_the_trade_is_logged_once(make):
+    api = make()
+    api.candle, api.spx_official = DOWN, 7340.0
+    run(api, until=nd.at(TODAY, 15, 52))
+    run(api)
+    assert len(spx(api)) == 1 and chips(api)["SMH"]
+    for _ in range(2):
+        nd.Bot(api, TODAY, SESSIONS).run()   # spare runs after the close
+    assert len(log_rows()) == 1
+    api.pos = {s: q for s, q in api.pos.items() if not nd.is_option(s)}   # settled overnight
+    api.clock = nd.at(TOMORROW, 7, 40)
+    api.candle = None
+    run(api, TOMORROW)
+    assert len([r for r in log_rows() if r["symbol"].startswith("SPXW")]) == 1
+
+
+def test_a_close_that_comes_late_is_logged_the_next_day(make):
+    api = make()
+    api.candle = DOWN
+    run(api)
+    assert not log_rows()
+    api.pos = {s: q for s, q in api.pos.items() if not nd.is_option(s)}
+    api.clock, api.candle, api.spx_official = nd.at(TOMORROW, 7, 40), None, 7340.0
+    run(api, TOMORROW)
+    assert [r["date"] for r in log_rows() if r["symbol"].startswith("SPXW")] == [str(TODAY)]
+
+
+def test_an_order_whose_answer_was_lost_is_still_followed(make):
+    api = make()
+    api.candle, api.limit_fills = DOWN, [0]
+    real = api.submit_limit
+
+    def lost(*args):
+        real(*args)
+        raise nd.ApiError(422, "client_order_id must be unique")
+    api.submit_limit = lost
+    run(api)
+    assert [o["status"] for o in spx(api)] == ["canceled", "filled"]

@@ -38,6 +38,9 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           LOG_DIR: logs/nightday
           ND_UNIT_SIZE: ${{ vars.ND_UNIT_SIZE || '0.83' }}
+          DATA_FEED: ${{ vars.DATA_FEED || 'iex' }}        # sip needs Alpaca's paid data plan
+          ND_SKIP_350: ${{ vars.ND_SKIP_350 || '1' }}      # 0 = buy chips after a strong up 3:50 candle too
+          ND_SPX_350: ${{ vars.ND_SPX_350 || '1' }}        # 0 = no SPX option trade at 3:51
         run: python night_day_bot.py
       - name: Save the logs to the repository
         if: always()
