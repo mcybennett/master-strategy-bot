@@ -745,9 +745,11 @@ class Bot:
             try:
                 o = self.api.submit_limit(symbol, "buy", want - got, cid, price)
             except ApiError as e:
-                self.log(f"ORDER REFUSED buy {want - got} {symbol}: {e}")
-                telegram(f"Alpaca refused the SPX option order (3:50 candle). {got} bought.")
-                break
+                o = self.api.order(cid)   # a repeat after a lost answer is refused, but the first one counts
+                if o is None:
+                    self.log(f"ORDER REFUSED buy {want - got} {symbol}: {e}")
+                    telegram(f"Alpaca refused the SPX option order (3:50 candle). {got} bought.")
+                    break
             waited = 0
             while o["status"] not in DONE and waited < SPX_WAIT:
                 self.api.sleep(1)

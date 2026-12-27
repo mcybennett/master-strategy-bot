@@ -401,3 +401,16 @@ def test_a_close_that_comes_late_is_logged_the_next_day(make):
     api.clock, api.candle, api.spx_official = nd.at(TOMORROW, 7, 40), None, 7340.0
     run(api, TOMORROW)
     assert [r["date"] for r in log_rows() if r["symbol"].startswith("SPXW")] == [str(TODAY)]
+
+
+def test_an_order_whose_answer_was_lost_is_still_followed(make):
+    api = make()
+    api.candle, api.limit_fills = DOWN, [0]
+    real = api.submit_limit
+
+    def lost(*args):
+        real(*args)
+        raise nd.ApiError(422, "client_order_id must be unique")
+    api.submit_limit = lost
+    run(api)
+    assert [o["status"] for o in spx(api)] == ["canceled", "filled"]
