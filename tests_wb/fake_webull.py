@@ -104,7 +104,7 @@ class FakeWebull:
         return Answer(self.group(self.sent[cid]))
 
     def list_order_history(self, account, pagination_key=None):
-        return Answer([] if self.history_empty else [self.group(o) for o in self.sent.values()])
+        return Answer({"data": [] if self.history_empty else [self.group(o) for o in self.sent.values()]})
 
     def cancel_order(self, account, cid):
         if self.sent[cid]["status"] == "SUBMITTED":

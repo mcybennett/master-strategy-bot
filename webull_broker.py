@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 HOST = "api.sandbox.webull.com"      # paper only: never make this a setting
 START_BALANCE = 10000.0
 CALLS_PER_MINUTE = 13                # Webull's paper limit is 30 a minute per kind of call, shared by two bots
+SPXW_AS = "SPXW"                     # the name SPX weeklies are ordered under; "Webull check" tries both names
 POLL = 2.5                           # seconds between two looks at the same order
 KEEP_DAYS = 20                       # how long finished orders stay in the order book file
 FINAL = ("filled", "canceled", "expired", "rejected")
@@ -350,7 +351,7 @@ class Webull:
                         continue
                     seen.add(w["client_order_id"])
                     at = when(w.get("place_time_at") or w.get("place_time"), self.stamp())
-                    o = {"id": w["client_order_id"], "client_order_id": re.sub(r"~\d+$", "", w["client_order_id"]),
+                    o = {"id": w["client_order_id"], "client_order_id": re.sub(r"-r\d+$", "", w["client_order_id"]),
                          "wire": w["client_order_id"], "symbol": sym, "qty": str(w.get("total_quantity") or w.get("quantity") or 0),
                          "side": "buy" if str(w.get("side")).upper() == "BUY" else "sell", "submitted_at": at,
                          "filled_avg_price": None, "filled_at": at}
@@ -383,7 +384,7 @@ class Webull:
         Raises Rejected if Webull refuses it. If the answer is lost, looks the order up instead of sending it again."""
         qty, opening = int(float(qty)), side == "buy" if opening is None else opening
         n = self.book["refused"].get(cid, {}).get("n", 0)
-        wire = cid + (f"~{n}" if n else "")          # Webull wants a new id after a refusal
+        wire = cid + (f"-r{n}" if n else "")          # Webull wants a new id after a refusal
         if len(wire) > 32:
             raise Rejected(400, f"order id {wire} is longer than Webull's 32 characters")
         body = {"client_order_id": wire, "combo_type": "NORMAL", "quantity": str(qty), "entrust_type": "QTY",
@@ -393,8 +394,9 @@ class Webull:
         opt = occ_parts(symbol)
         if opt:
             root, day, kind, strike = opt
+            root = SPXW_AS if root == "SPXW" else root
             s = side.upper()
-            body.update(option_strategy="SINGLE", side=s, position_intent=f"{s}_TO_{'OPEN' if opening else 'CLOSE'}",
+            body.update(option_strategy="SINGLE", instrument_type="OPTION", market="US", symbol=root, side=s, position_intent=f"{s}_TO_{'OPEN' if opening else 'CLOSE'}",
                         legs=[{"side": s, "quantity": str(qty), "symbol": root, "strike_price": f"{strike:g}",
                                "option_expire_date": str(day), "instrument_type": "OPTION", "option_type": kind,
                                "market": "US"}])
