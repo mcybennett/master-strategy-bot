@@ -227,6 +227,28 @@ def test_karp_sells_without_market_orders(karp):
     assert fake.pos == {}
 
 
+def test_karp_still_sells_when_there_is_no_quote(karp, monkeypatch):
+    mb, api, fake, clock = karp
+    api.submit(dict(symbol=C, qty="1", side="buy", limit_price="5.02", client_order_id="ms261228-nbin-1-0"))
+    monkeypatch.setattr(type(api), "quotes", lambda self, syms: {})
+    fake.refuse = lambda b: "NO_MARKET" if b["order_type"] == "MARKET" else None
+    api.work_order(lambda px, rem: dict(symbol=C, qty="1", side="sell", type="market", client_order_id="ms261228-nbout-1"), [None])
+    assert fake.pos == {}
+
+
+def test_check_places_and_closes_one_of_each(rig, tmp_path, monkeypatch):
+    fake, clock, broker = rig
+    monkeypatch.chdir(tmp_path)
+    one = broker()
+    monkeypatch.setattr(wb, "Webull", lambda d: one)
+    monkeypatch.setattr(wb, "SPXW_AS", "SPXW")          # put back after the test
+    monkeypatch.setattr(webull_bot.time, "sleep", clock.sleep)
+    monkeypatch.setattr(nd, "price_now", lambda api, s: 693.4)
+    webull_bot.check(True)
+    assert fake.pos == {} and len(fake.sent) == 14      # seven orders, each closed again
+    assert "M1" not in open(tmp_path / "logs/webull/check.log").read()
+
+
 def test_karp_stops_while_an_order_could_still_fill(karp, monkeypatch):
     mb, api, fake, clock = karp
     fake.never_fill = True

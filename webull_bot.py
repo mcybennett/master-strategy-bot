@@ -47,10 +47,12 @@ def karp_broker(mb, **kw):
             sym, side = body["symbol"], body["side"]
             px = float(body["limit_price"]) if body.get("limit_price") else None
             if px is None and wb.occ_parts(sym):
-                # Webull's pages disagree on market orders for options, so sell a little under the bid instead.
+                # Webull takes no market orders for options, so sell a little under the bid instead.
                 q = self.quotes([sym]).get(sym)
-                if q:
-                    px = max(mb.tick(q["bid"] * 0.9, False), 0.01) if side == "sell" else mb.tick(q["ask"] * 1.1, True)
+                if side == "sell":
+                    px = max(mb.tick(q["bid"] * 0.9, False), 0.01) if q else 0.01
+                elif q:
+                    px = mb.tick(q["ask"] * 1.1, True)
             try:
                 return self.wb.submit(sym, side, body["qty"], body["client_order_id"], px)
             except wb.Rejected as e:
@@ -199,8 +201,10 @@ def check(test_orders):
     index = f"SPXW{today}C{round(spy * 10.03 / 25 + 8) * 25 * 1000:08d}"
     tests = [("SPY option, $3 in the money", option, "buy", None), ("QQQ bought", "QQQ", "buy", None),
              ("QQQ shorted", "QQQ", "sell", None), ("SMH bought", "SMH", "buy", None), ("SOXL bought", "SOXL", "buy", None),
-             ("SPX option expiring today, order only", index, "buy", 0.05)]
+             ("SPX option expiring today, ordered as SPXW", index, "buy", 0.05),
+             ("SPX option expiring today, ordered as SPX", index, "buy", 0.05)]
     for n, (name, sym, side, px) in enumerate(tests):
+        wb.SPXW_AS = "SPX" if name.endswith("as SPX") else "SPXW"
         cid = f"test-{now:%m%d%H%M}-{n}"
         try:
             if wb.occ_parts(sym) and px is None:   # a limit well above the price fills at the market
