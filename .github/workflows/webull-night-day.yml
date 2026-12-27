@@ -1,0 +1,49 @@
+name: Webull Night & Day bot (paper)
+
+# QQQ days, chip nights and the 3:50 candle rules on Webull's paper account.
+# Does nothing until the Webull paper keys are added.
+on:
+  schedule:   # the same times as the Alpaca bot
+    - cron: "35 12 * * 1-5"
+    - cron: "35 13 * * 1-5"
+    - cron: "32 16 * * 1-5"
+    - cron: "32 17 * * 1-5"
+    - cron: "32 18 * * 1-5"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: webull-night-day
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-webull.txt
+      - name: Run the bot
+        env:
+          WEBULL_APP_KEY: ${{ secrets.WEBULL_APP_KEY }}
+          WEBULL_APP_SECRET: ${{ secrets.WEBULL_APP_SECRET }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}          # prices only
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          LOG_DIR: logs/webull/nightday
+          ND_UNIT_SIZE: ${{ vars.ND_UNIT_SIZE || '0.83' }}
+          DATA_FEED: ${{ vars.DATA_FEED || 'iex' }}
+          ND_SKIP_350: ${{ vars.ND_SKIP_350 || '1' }}
+          ND_SPX_350: ${{ vars.ND_SPX_350 || '1' }}
+        run: python webull_bot.py nightday
+      - name: Save the logs to the repository
+        if: always()
+        run: bash .github/save-webull-logs.sh

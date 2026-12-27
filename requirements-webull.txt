@@ -1,0 +1,2 @@
+requests
+webull-openapi-python-sdk==3.1.3
