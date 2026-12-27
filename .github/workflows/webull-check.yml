@@ -1,0 +1,37 @@
+name: Webull check
+
+# Tests the Webull paper keys and marks the account's start at $10,000. Run it once before the bots trade.
+# With "test orders" ticked it also buys and sells one of each thing the bots trade, on paper, in market hours.
+on:
+  workflow_dispatch:
+    inputs:
+      test_orders:
+        description: "Also place small paper test orders (market hours only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-webull.txt
+      - name: Check
+        env:
+          WEBULL_APP_KEY: ${{ secrets.WEBULL_APP_KEY }}
+          WEBULL_APP_SECRET: ${{ secrets.WEBULL_APP_SECRET }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+        run: python webull_bot.py check ${{ inputs.test_orders && '--test-orders' || '' }}
+      - name: Save the result to the repository
+        if: always()
+        run: bash .github/save-webull-logs.sh

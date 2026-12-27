@@ -92,3 +92,16 @@ python master_bot.py            # runs the whole day; start it before 6:00 AM PT
 python master_bot.py --dry-run  # live data, logs orders without sending them
 python master_bot.py --replay 2026-12-18   # replays a past day on historical prices (no orders)
 ```
+
+## Webull paper version
+
+`webull_bot.py` runs the same rules on Webull's **paper** account. The strategy files are shared, so a rule change reaches both brokers. Prices still come from Alpaca. `webull_broker.py` can only reach Webull's paper address, never a real-money account.
+
+1. On webull.com: avatar → **Developer Console** → **Sandbox (PaperTrade)** → Access Credentials → API Keys. Apply, register an application, generate the key.
+2. Add the repository secrets `WEBULL_APP_KEY` and `WEBULL_APP_SECRET`.
+3. **Actions → Webull check → Run workflow.** This tests the keys and marks the paper account's value as the $10,000 start. During market hours, tick "test orders" to try one of each order type.
+4. The two Webull bots then run on weekdays by themselves. Logs are in `logs/webull/`.
+
+If you reset the Webull paper account, run **Webull check** again: the bots stop until you do.
+
+Differences from Alpaca: chips are sold at the market price seconds after the open (no opening-auction order), and Webull's help page says options expiring the same day can't be opened after 3:40 PM ET, which may block the 3:51 PM SPX trade.
