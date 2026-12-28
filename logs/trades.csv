@@ -11,3 +11,6 @@ date,symbol,side,qty,entry_price,exit_price,pnl
 2026-12-23,SPY261223C00722000 SPY call (New day high),buy,1,9.74,11.26,152.0
 2026-12-24,SPY261224C00732000 SPY call (Noise band),buy,1,7.28,7.85,57.0
 2026-12-24,SPY261224C00730000 SPY call (15-min ORB re-entry) sold by Alpaca,buy,1,9.17,9.13,-4.0
+2026-12-28,SPY261228C00734000 SPY call (15-min ORB re-entry),buy,1,3.71,3.55,-16.0
+2026-12-28,SPY261228C00734000 SPY call (15-min ORB re-entry),buy,1,3.48,3.32,-16.0
+2026-12-28,SPY261228C00734000 SPY call (15-min ORB re-entry),buy,1,3.59,3.28,-31.0
