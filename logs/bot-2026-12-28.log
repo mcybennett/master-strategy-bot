@@ -109,3 +109,13 @@
 2026-12-28 15:55:12,312 bar 15:50 close 737.88
 2026-12-28 16:00:12,300 bar 15:55 close 738.63
 2026-12-28 16:00:12,301 phase afternoon finished
+2026-12-28 16:00:35,742 Telegram alerts: on
+2026-12-28 16:00:35,948 closed trades today: -63.00 from Alpaca fills, -63.00 from the trade log
+2026-12-28 16:00:35,949 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'r15': {'symbol': 'SPY261228C00734000', 'qty': 1, 'fill': 3.59, 'open': False, 'up': True, 'k': -1, 'strike': 734.0}, 'closed': [-16.0, -16.0, -31.0], 'rebuilt': True, 'realized': -63.0, 'already_settled': []}
+2026-12-28 16:00:36,017 start-of-day equity $10052.76 (paper)
+2026-12-28 16:00:36,818 history: 19 full days, previous close 739.52, noise band ready: True
+2026-12-28 16:00:37,025 last week's zone: 726.14 to 733.31 (no calls below it, no puts above it)
+2026-12-28 16:00:37,165 bar 15:55 close 738.63
+2026-12-28 16:00:37,165 nb: no signal today
+2026-12-28 16:00:37,166 nh: signal bar 47 was missed, skipping
+2026-12-28 16:00:37,166 phase afternoon finished
