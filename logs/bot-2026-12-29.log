@@ -1,0 +1,46 @@
+2026-12-29 08:37:14,678 Telegram alerts: on
+2026-12-29 08:50:14,881 closed trades today: 0.00 from Alpaca fills, 0.00 from the trade log
+2026-12-29 08:50:14,881 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'closed': [], 'rebuilt': True, 'realized': 0, 'already_settled': []}
+2026-12-29 08:50:14,916 start-of-day equity $9989.44 (paper)
+2026-12-29 08:50:15,369 history: 20 full days, previous close 738.65, noise band ready: True
+2026-12-29 08:50:15,512 last week's zone: 726.14 to 733.31 (no calls below it, no puts above it)
+2026-12-29 09:35:12,179 bar 09:30 close 738.25
+2026-12-29 09:40:12,147 bar 09:35 close 738.43
+2026-12-29 09:45:12,165 bar 09:40 close 738.39
+2026-12-29 09:50:12,177 bar 09:45 close 737.93
+2026-12-29 09:55:12,277 bar 09:50 close 737.84
+2026-12-29 10:00:12,158 bar 09:55 close 738.35
+2026-12-29 10:05:12,187 bar 10:00 close 738.24
+2026-12-29 10:10:12,198 bar 10:05 close 737.72
+2026-12-29 10:15:12,179 bar 10:10 close 736.95
+2026-12-29 10:15:12,179 r15: signal bar 8 close 736.95, put skipped: SPY is above last week's zone 726.14-733.31
+2026-12-29 10:20:12,153 bar 10:15 close 737.07
+2026-12-29 10:25:12,172 bar 10:20 close 737.03
+2026-12-29 10:30:12,138 bar 10:25 close 737.38
+2026-12-29 10:35:12,167 bar 10:30 close 737.19
+2026-12-29 10:40:12,147 bar 10:35 close 737.49
+2026-12-29 10:45:12,182 bar 10:40 close 737.17
+2026-12-29 10:50:12,166 bar 10:45 close 737.05
+2026-12-29 10:55:12,200 bar 10:50 close 736.40
+2026-12-29 10:55:12,200 nh: signal bar 16 close 736.40, put skipped: SPY is above last week's zone 726.14-733.31
+2026-12-29 11:00:12,168 bar 10:55 close 736.37
+2026-12-29 11:05:12,163 bar 11:00 close 736.46
+2026-12-29 11:10:12,137 bar 11:05 close 736.53
+2026-12-29 11:15:12,159 bar 11:10 close 736.34
+2026-12-29 11:20:12,170 bar 11:15 close 736.50
+2026-12-29 11:25:12,160 bar 11:20 close 736.53
+2026-12-29 11:30:12,163 bar 11:25 close 736.59
+2026-12-29 11:35:12,201 bar 11:30 close 736.28
+2026-12-29 11:40:12,136 bar 11:35 close 736.46
+2026-12-29 11:45:12,170 bar 11:40 close 736.65
+2026-12-29 11:50:12,173 bar 11:45 close 736.74
+2026-12-29 11:55:12,184 bar 11:50 close 736.54
+2026-12-29 12:00:12,167 bar 11:55 close 736.53
+2026-12-29 12:05:12,183 bar 12:00 close 736.08
+2026-12-29 12:10:12,185 bar 12:05 close 735.83
+2026-12-29 12:15:12,188 bar 12:10 close 735.98
+2026-12-29 12:20:12,198 bar 12:15 close 736.20
+2026-12-29 12:25:12,169 bar 12:20 close 736.17
+2026-12-29 12:30:12,229 bar 12:25 close 735.72
+2026-12-29 12:30:12,229 nb: no signal today
+2026-12-29 12:35:12,000 phase morning finished
