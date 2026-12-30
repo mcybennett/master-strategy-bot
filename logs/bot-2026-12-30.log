@@ -1,0 +1,49 @@
+2026-12-30 08:33:07,068 Telegram alerts: on
+2026-12-30 08:50:07,155 closed trades today: 0.00 from Alpaca fills, 0.00 from the trade log
+2026-12-30 08:50:07,155 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'closed': [], 'rebuilt': True, 'realized': 0, 'already_settled': []}
+2026-12-30 08:50:07,167 start-of-day equity $9808.29 (paper)
+2026-12-30 08:50:07,509 history: 21 full days, previous close 736.25, noise band ready: True
+2026-12-30 08:50:07,615 last week's zone: 726.14 to 733.31 (no calls below it, no puts above it)
+2026-12-30 09:35:12,074 bar 09:30 close 735.97
+2026-12-30 09:40:12,073 bar 09:35 close 736.35
+2026-12-30 09:45:12,072 bar 09:40 close 736.70
+2026-12-30 09:50:12,107 bar 09:45 close 736.62
+2026-12-30 09:55:12,077 bar 09:50 close 736.14
+2026-12-30 10:00:12,066 bar 09:55 close 736.18
+2026-12-30 10:05:12,079 bar 10:00 close 735.84
+2026-12-30 10:10:12,425 bar 10:05 close 736.09
+2026-12-30 10:15:12,094 bar 10:10 close 735.99
+2026-12-30 10:20:12,309 bar 10:15 close 736.28
+2026-12-30 10:25:12,095 bar 10:20 close 736.30
+2026-12-30 10:30:12,085 bar 10:25 close 735.25
+2026-12-30 10:30:12,085 r15: signal bar 11 close 735.25, put skipped: SPY is above last week's zone 726.14-733.31
+2026-12-30 10:35:12,065 bar 10:30 close 734.45
+2026-12-30 10:35:12,066 nh: signal bar 12 close 734.45, put skipped: SPY is above last week's zone 726.14-733.31
+2026-12-30 10:40:12,074 bar 10:35 close 734.01
+2026-12-30 10:45:12,083 bar 10:40 close 733.15
+2026-12-30 10:45:12,140 nb (Noise band) signal: bar 14 close 733.15, buying 1 x SPY261230P00737000 (mid 4.03)
+2026-12-30 10:45:18,254 nb filled 1 @ 4.03
+2026-12-30 10:50:12,092 bar 10:45 close 733.68
+2026-12-30 10:50:12,137 nb exit (SPY closed 733.68 back inside the band/VWAP): selling 1 x SPY261230P00737000, bid 3.40 mid 3.42
+2026-12-30 10:50:14,213 TRADE SPY261230P00737000 SPY put (Noise band) buy x1 entry 4.03 exit 3.47 P/L $-56.00
+2026-12-30 10:55:12,067 bar 10:50 close 733.81
+2026-12-30 11:00:12,067 bar 10:55 close 733.39
+2026-12-30 11:05:12,075 bar 11:00 close 733.44
+2026-12-30 11:10:12,065 bar 11:05 close 732.66
+2026-12-30 11:15:12,085 bar 11:10 close 732.27
+2026-12-30 11:20:12,088 bar 11:15 close 732.23
+2026-12-30 11:25:12,070 bar 11:20 close 731.91
+2026-12-30 11:30:12,078 bar 11:25 close 731.89
+2026-12-30 11:35:12,068 bar 11:30 close 732.16
+2026-12-30 11:40:12,084 bar 11:35 close 732.00
+2026-12-30 11:45:12,085 bar 11:40 close 731.73
+2026-12-30 11:50:12,079 bar 11:45 close 731.38
+2026-12-30 11:55:12,066 bar 11:50 close 731.81
+2026-12-30 12:00:12,067 bar 11:55 close 731.65
+2026-12-30 12:05:12,091 bar 12:00 close 731.49
+2026-12-30 12:10:12,090 bar 12:05 close 731.46
+2026-12-30 12:15:12,177 bar 12:10 close 731.43
+2026-12-30 12:20:12,072 bar 12:15 close 731.69
+2026-12-30 12:25:12,069 bar 12:20 close 731.83
+2026-12-30 12:30:12,373 bar 12:25 close 731.53
+2026-12-30 12:35:12,000 phase morning finished
