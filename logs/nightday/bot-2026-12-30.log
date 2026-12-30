@@ -7,3 +7,19 @@
 09:30:05 PT  QQQ 671.190 | open 676.370 | VWAP 673.891 | usual range 669.036 to 682.038
 10:00:05 PT  QQQ 669.200 | open 676.370 | VWAP 673.259 | usual range 668.979 to 682.095
 10:00:05 PT  handing over to the next run
+11:37:58 PT  start. Balance $9,752.24
+11:37:59 PT  QQQ 665.820 | open 676.370 | VWAP 671.646 | usual range 668.874 to 682.201
+11:37:59 PT  sent sell 12 QQQ (nd-20261230-day-a-59-open)
+11:38:01 PT  SHORTED 12 QQQ at 665.812, price seen 665.820 [day trend]
+11:38:01 PT  sent sell 12 QQQ (nd-20261230-day-b-59-open)
+11:38:03 PT  SHORTED 12 QQQ at 665.810, price seen 665.830 [strong day trend]
+12:00:05 PT  QQQ 667.580 | open 676.370 | VWAP 671.130 | usual range 668.318 to 682.758
+12:30:05 PT  QQQ 668.710 | open 676.370 | VWAP 670.740 | usual range 668.276 to 682.800
+12:51:02 PT  3:50 candle (iex): open 730.26 high 730.66 low 730.07 close 730.20, body -10%: not strong
+12:55:00 PT  sent buy 12 QQQ (nd-20261230-day-a-59-close1)
+12:55:06 PT  sent buy 1 QQQ (nd-20261230-day-a-59-close2)
+12:55:19 PT  CLOSED 12 QQQ at 726.751, P/L $-731.27 [nd-20261230-day-a-59]
+12:55:20 PT  sent buy 11 QQQ (nd-20261230-day-b-59-close1)
+12:55:37 PT  WARNING: QQQ [nd-20261230-day-b-59] is still open
+12:55:37 PT  WARNING: QQQ day trade still open after the close attempt: no overnight hold tonight
+12:55:38 PT  done for today. Balance $9,638.49
