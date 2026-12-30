@@ -47,3 +47,29 @@
 2026-12-30 12:25:12,069 bar 12:20 close 731.83
 2026-12-30 12:30:12,373 bar 12:25 close 731.53
 2026-12-30 12:35:12,000 phase morning finished
+2026-12-30 14:38:00,120 Telegram alerts: on
+2026-12-30 14:38:00,190 closed trades today: -56.00 from Alpaca fills, -56.00 from the trade log
+2026-12-30 14:38:00,190 state rebuilt from Alpaca orders: {'orb': None, 'fly': None, 'cs': None, 'orb_done': False, 'fly_done': False, 'cs_done': False, 'ratio': None, 'o15': None, 'o30': None, 'o15_done': False, 'o30_done': False, 'nb_done': True, 'nb': {'symbol': 'SPY261230P00737000', 'qty': 1, 'fill': 4.03, 'open': False, 'up': False, 'k': -1, 'strike': 737.0}, 'closed': [-56.0], 'rebuilt': True, 'realized': -56.0, 'already_settled': []}
+2026-12-30 14:38:00,234 start-of-day equity $9808.29 (paper)
+2026-12-30 14:38:00,748 history: 21 full days, previous close 736.25, noise band ready: True
+2026-12-30 14:38:00,844 last week's zone: 726.14 to 733.31 (no calls below it, no puts above it)
+2026-12-30 14:38:00,889 bar 14:30 close 727.57
+2026-12-30 14:38:00,890 nh: signal bar 12 was missed, skipping
+2026-12-30 14:40:12,103 bar 14:35 close 727.19
+2026-12-30 14:45:12,140 bar 14:40 close 727.99
+2026-12-30 14:50:12,111 bar 14:45 close 728.13
+2026-12-30 14:55:12,122 bar 14:50 close 728.39
+2026-12-30 15:00:12,142 bar 14:55 close 728.46
+2026-12-30 15:05:12,113 bar 15:00 close 727.87
+2026-12-30 15:10:12,109 bar 15:05 close 727.55
+2026-12-30 15:15:12,107 bar 15:10 close 727.81
+2026-12-30 15:20:12,129 bar 15:15 close 728.62
+2026-12-30 15:25:12,109 bar 15:20 close 728.96
+2026-12-30 15:30:12,148 bar 15:25 close 729.10
+2026-12-30 15:35:12,121 bar 15:30 close 729.58
+2026-12-30 15:40:12,154 bar 15:35 close 729.77
+2026-12-30 15:45:12,146 bar 15:40 close 729.70
+2026-12-30 15:50:12,136 bar 15:45 close 730.36
+2026-12-30 15:55:12,119 bar 15:50 close 730.28
+2026-12-30 16:00:12,139 bar 15:55 close 729.58
+2026-12-30 16:00:12,140 phase afternoon finished
