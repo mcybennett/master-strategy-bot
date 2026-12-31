@@ -1,5 +1,9 @@
 name: Master Strategy bot (paper)
 
+# Morning and afternoon runs queue separately, so the afternoon one gets its machine early and waits its
+# turn (standby.py). The two morning times below are repeated in run-name, group and PART: change them together.
+run-name: Master Strategy bot ${{ (github.event.schedule == '35 12 * * 1-5' || github.event.schedule == '35 13 * * 1-5') && 'morning' || 'afternoon' }}
+
 on:
   schedule:
     # Weekdays. Two times each so the bot starts on time in both summer and winter;
@@ -12,9 +16,10 @@ on:
 
 permissions:
   contents: write
+  actions: read   # standby.py looks at which runs are on
 
 concurrency:
-  group: master-bot
+  group: master-bot-${{ (github.event.schedule == '35 12 * * 1-5' || github.event.schedule == '35 13 * * 1-5') && 'morning' || 'afternoon' }}
   cancel-in-progress: false
 
 jobs:
@@ -29,7 +34,20 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install requests
+      - name: Wait for the morning run to finish
+        id: turn
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PART: ${{ (github.event.schedule == '35 12 * * 1-5' || github.event.schedule == '35 13 * * 1-5') && 'morning' || 'afternoon' }}
+        run: |
+          code=0
+          python standby.py "$PART" || code=$?
+          if [ "$code" = 3 ]; then echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "go=yes" >> "$GITHUB_OUTPUT"
+          # the logs the morning run saved while this one waited
+          git fetch -q --depth=1 origin "$GITHUB_REF_NAME" && git reset -q --hard FETCH_HEAD
       - name: Run the bot
+        if: steps.turn.outputs.go == 'yes'
         env:
           APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
           APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}

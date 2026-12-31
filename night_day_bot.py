@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+import standby
+
 ET = ZoneInfo("America/New_York")
 PT = ZoneInfo("America/Los_Angeles")
 TRADE_URL = "https://paper-api.alpaca.markets"  # paper only, on purpose: never make this a setting
@@ -53,7 +55,8 @@ CHECKS = list(range(5, 72, 6))     # bar index whose close is a half-hour check:
 LAST_ENTRY = 65                    # 15:00 ET (12:00 PT)
 MAX_ENTRY_DELAY = 10 * 60          # seconds after a check in which a new trade may still open
 MAX_ROUND_TRIPS = 7                # per unit and day, as in the backtest
-MAX_RUN = 285 * 60                 # hand over to the next queued run after this long
+MAX_RUN = 285 * 60                 # hand over to the next run after this long, if it is ready
+HARD_RUN = 330 * 60                # hand over after this long in any case: GitHub stops a job at 350 min
 TAG = "nd"
 DONE = ("filled", "canceled", "expired", "rejected")
 # Red mornings: when an overnight hold is priced below its buy price just before the open, skip the
@@ -404,6 +407,7 @@ class Bot:
         self.ds = day.strftime("%Y%m%d")
         self.prev = max(d for d in sessions if d < day)
         self.history = None
+        self.seen = {}          # orders read one by one: Alpaca's order list can lag behind them
         self.body = None        # body of today's 3:50 candle, once known
 
     def log(self, msg):
@@ -419,8 +423,21 @@ class Bot:
     def mine(self):
         """This bot's orders, by client id. Goes back far enough to cover a long weekend."""
         since = at(self.prev, 0, 0) - dt.timedelta(days=5)
-        return {o["client_order_id"]: o for o in self.api.orders(since)
-                if (o.get("client_order_id") or "").startswith(TAG + "-")}
+        out = {o["client_order_id"]: o for o in self.api.orders(since)
+               if (o.get("client_order_id") or "").startswith(TAG + "-")}
+        for cid, o in self.seen.items():   # Dec 30 2026: the list still showed 11 of 12 filled
+            old = out.get(cid)
+            if old is None or self.filled(o) > self.filled(old) or (
+                    self.filled(o) == self.filled(old) and o["status"] in DONE):
+                out[cid] = o
+        return out
+
+    def look(self, cid):
+        """One order, read by its id, and remembered."""
+        o = self.api.order(cid)
+        if o:
+            self.seen[cid] = o
+        return o
 
     @staticmethod
     def filled(o):
@@ -429,9 +446,43 @@ class Bot:
     # An order id is nd-DATE-day-UNIT-CHECK-open or nd-DATE-night-SYMBOL-open, and the orders that
     # close that trade have the same id with -close0, -close1, ... at the end.
 
+    @staticmethod
+    def exits(orders):
+        """{base: [(shares, price, filled_at)]}: what closed each trade.
+
+        The two QQQ units share one position. If a trade's own orders closed more than it had, the
+        extra shares closed the other unit of that day, and count for it.
+        """
+        size, out, extra = {}, {}, []
+        for k, o in orders.items():
+            if k.endswith("-open") and Bot.filled(o):
+                size[k[:-5]], out[k[:-5]] = Bot.filled(o), []
+        for base, left in list(size.items()):
+            own = [o for k, o in orders.items() if k.startswith(base + "-close") and Bot.filled(o)]
+            for o in sorted(own, key=lambda o: o["filled_at"] or ""):
+                q = min(Bot.filled(o), left)
+                left -= q
+                price = float(o["filled_avg_price"])
+                if q:
+                    out[base].append((q, price, o["filled_at"]))
+                if Bot.filled(o) > q:
+                    extra.append([base, Bot.filled(o) - q, price, o["filled_at"]])
+            size[base] = left
+        for base, q, price, when in extra:
+            _, day, kind = base.split("-")[:3]
+            for other in size:
+                same = other.split("-")[1:3] == [day, kind] and all(
+                    orders[other + "-open"][f] == orders[base + "-open"][f] for f in ("symbol", "side"))
+                n = min(q, size[other]) if same else 0
+                if n:
+                    out[other].append((n, price, when))
+                    size[other] -= n
+                    q -= n
+        return out
+
     def closed(self, orders, base):
-        """Shares closed of the trade `base`, over all its closing orders."""
-        return sum(self.filled(o) for k, o in orders.items() if k.startswith(base + "-close"))
+        """Shares closed of the trade `base`."""
+        return sum(q for q, _, _ in self.exits(orders).get(base, []))
 
     def open_trades(self, orders):
         """Trades not fully closed: [{base, kind, unit, side, symbol, qty, date}]."""
@@ -451,7 +502,7 @@ class Bot:
 
     def send(self, symbol, side, qty, cid, tif="day", wait=60):
         """Sends an order once. A repeat of the same id finds the first one instead."""
-        o = self.api.order(cid)
+        o = self.look(cid)
         if o is None:
             try:
                 o = self.api.submit(symbol, side, qty, cid, tif)
@@ -459,11 +510,22 @@ class Bot:
                 self.log(f"ORDER REFUSED {side} {qty} {symbol}: {e}")
                 return None
             self.log(f"sent {side} {qty} {symbol} ({cid})")
+            self.seen[cid] = o
         waited = 0
         while o["status"] not in DONE and waited < wait:
             self.api.sleep(1)
             waited += 1
-            o = self.api.order(cid) or o
+            o = self.look(cid) or o
+        return o
+
+    def stop(self, o):
+        """Cancels an order and waits until Alpaca says it is over, so its last fills are counted."""
+        self.api.cancel(o["id"])
+        for _ in range(10):
+            self.api.sleep(1)
+            o = self.look(o["client_order_id"]) or o
+            if o["status"] in DONE:
+                break
         return o
 
     def open(self, symbol, side, dollars, base, label):
@@ -482,9 +544,7 @@ class Bot:
             telegram(f"Alpaca refused the {symbol} order ({label}). No trade.")
             return
         if o["status"] != "filled":
-            self.api.cancel(o["id"])
-            self.api.sleep(2)
-            o = self.api.order(base + "-open") or o
+            o = self.stop(o)
         n, verb = self.filled(o), "Bought" if side == 1 else "Shorted"
         if n:
             self.log(f"{verb.upper()} {n} {symbol} at {float(o['filled_avg_price']):.3f}, price seen {price:.3f} [{label}]")
@@ -505,10 +565,13 @@ class Bot:
             if cid in orders and orders[cid]["status"] in DONE:
                 continue
             o = self.send(symbol, "sell" if side == 1 else "buy", left, cid)
-            if o and o["status"] != "filled":
-                self.api.cancel(o["id"])
-                self.api.sleep(2)
+            if o and o["status"] not in DONE and self.stop(o)["status"] not in DONE:
+                self.log(f"{cid} could still fill: no further order for now")
+                break
         r = self.trade_row(self.mine(), base)
+        if not r and not self.api.positions().get(symbol, 0):
+            self.log(f"WARNING: Alpaca holds no {symbol}, but the orders of [{base}] do not add up")
+            return
         if not r:
             self.log(f"WARNING: {symbol} [{base}] is still open")
             telegram(f"Warning: could not close {symbol}. Check the account.")
@@ -570,14 +633,13 @@ class Bot:
             if t in wait:
                 continue
             cid, waited = t["base"] + "-close0", 0
-            o = self.api.order(cid)
+            o = self.look(cid)
             while o and o["status"] not in DONE and waited < 60:
                 self.api.sleep(5)
                 waited += 5
-                o = self.api.order(cid)
+                o = self.look(cid)
             if o and o["status"] not in DONE:
-                self.api.cancel(o["id"])
-                self.api.sleep(2)
+                self.stop(o)
             self.close(t)
         if wait:
             # Done before the first QQQ check (10:00) and the SPY option buys, so no buying-power clash.
@@ -841,17 +903,17 @@ class Bot:
     @staticmethod
     def trade_row(orders, base):
         b = orders.get(base + "-open")
-        outs = [o for k, o in orders.items() if k.startswith(base + "-close") and Bot.filled(o)]
+        outs = Bot.exits(orders).get(base, [])
         q = Bot.filled(b)
-        if not q or sum(Bot.filled(o) for o in outs) < q:
+        if not q or sum(n for n, _, _ in outs) < q:
             return None
         long = b["side"] == "buy"
         entry = float(b["filled_avg_price"])
-        exit_ = sum(Bot.filled(o) * float(o["filled_avg_price"]) for o in outs) / q
+        exit_ = sum(n * price for n, price, _ in outs) / q
         _, _, kind, unit = base.split("-")[:4]
         label = "overnight hold" if kind == "night" else UNIT_LABEL[unit]
         name = {"QQQ": "Nasdaq", "SMH": "chips", "SOXL": "3x chips"}[b["symbol"]]
-        return {"date": str(max(parse(o["filled_at"]) for o in outs).date()),
+        return {"date": str(max(parse(when) for _, _, when in outs).date()),
                 "symbol": f"{b['symbol']} {name} {'up' if long else 'down'} ({label.capitalize()})",
                 "side": "long" if long else "short", "qty": q, "entry_price": round(entry, 4),
                 "exit_price": round(exit_, 4), "pnl": round(q * (exit_ - entry) * (1 if long else -1), 2)}
@@ -874,6 +936,13 @@ class Bot:
             w = csv.DictWriter(f, cols)
             w.writeheader()
             w.writerows(sorted(old + rows, key=lambda r: r["date"]))
+
+    def next_run_ready(self):
+        """True if the afternoon run has its machine and is waiting (or if there is no way to tell)."""
+        ready = standby.running("afternoon")
+        if ready is False:
+            self.log("the next run has not started yet: carrying on")
+        return ready is not False
 
     def wait_until(self, when):
         while True:
@@ -902,7 +971,8 @@ class Bot:
             following = bar_end(self.day, CHECKS[n + 1]) if n + 1 < len(CHECKS) else at(self.day, 15, 55)
             if self.api.now() >= following:
                 continue
-            if (due - started).total_seconds() > MAX_RUN:
+            ran = (due - started).total_seconds()
+            if ran > MAX_RUN and (ran > HARD_RUN or self.next_run_ready()):
                 self.save_trades()
                 self.log("handing over to the next run")
                 return
@@ -919,7 +989,7 @@ class Bot:
         self.close_day()
         # The QQQ sale must be done before the overnight buy, or the two would share buying power.
         left = [t for t in self.open_trades(self.mine()) if t["kind"] == "day"]
-        if left:
+        if left and self.api.positions().get(DAY_FUND, 0):
             self.log(f"WARNING: {DAY_FUND} day trade still open after the close attempt: no overnight hold tonight")
             telegram(f"No overnight hold tonight: the {DAY_FUND} day trade could not be closed. Check the account.")
         else:

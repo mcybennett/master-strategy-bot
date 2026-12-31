@@ -22,6 +22,7 @@ class FakeAlpaca(nd.Alpaca):
         self.fail_fills = 0        # the next N market orders stay unfilled
         self.partial_next = False  # the next market order fills by half
         self.refuse_opg = False
+        self.list_lag = 0          # the order list shows this many fewer shares filled for new closing orders
         self.max_margin = 0.0
         self.candle = None         # today's 3:50 PM ET candle of SPY: (open, high, low, close)
         self.spx, self.spx_official = 7340.0, None   # SPX level now, and its official close once known
@@ -107,7 +108,12 @@ class FakeAlpaca(nd.Alpaca):
         return dict(self.pos)
 
     def orders(self, after):
-        return [dict(o) for o in self.book if nd.parse(o["submitted_at"]) > after]
+        out = [dict(o) for o in self.book if nd.parse(o["submitted_at"]) > after]
+        for o in out:
+            if self.list_lag and "-close" in o["client_order_id"] and int(o["filled_qty"]) > 1 \
+                    and (self.clock - nd.parse(o["submitted_at"])).total_seconds() < 60:
+                o.update(filled_qty=str(int(o["filled_qty"]) - self.list_lag), status="partially_filled")
+        return out
 
     def order(self, client_id):
         return next((dict(o) for o in self.book if o["client_order_id"] == client_id), None)

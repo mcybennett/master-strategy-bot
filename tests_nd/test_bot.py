@@ -414,3 +414,71 @@ def test_an_order_whose_answer_was_lost_is_still_followed(make):
     api.submit_limit = lost
     run(api)
     assert [o["status"] for o in spx(api)] == ["canceled", "filled"]
+
+
+# ---- Dec 30 2026: a QQQ close counted wrongly, and a late afternoon run
+
+def test_a_lagging_order_list_does_not_buy_one_share_too_many(make):
+    api = make(lambda j: 100 - rally(j))   # a falling day: both units short
+    run(api, until=nd.at(TODAY, 15, 40))
+    a, b = (int(o["qty"]) for o in api.book)
+    assert api.pos == {"QQQ": -a - b}
+    api.list_lag = 1
+    run(api)
+    closes = [int(o["qty"]) for o in api.book if "-day-" in o["client_order_id"] and "-close" in o["client_order_id"]]
+    assert closes == [a, b] and "QQQ" not in api.pos
+    assert chips(api)                       # the overnight buy still happens
+    assert [r["qty"] for r in log_rows() if "QQQ" in r["symbol"]] == [str(a), str(b)]
+
+
+def order(cid, side, qty, price, when, filled=None):
+    return {"id": cid, "client_order_id": cid, "symbol": "QQQ", "side": side, "qty": str(qty), "time_in_force": "day",
+            "status": "filled", "filled_qty": str(filled or qty), "filled_avg_price": str(price),
+            "submitted_at": f"2026-12-30T{when}Z", "filled_at": f"2026-12-30T{when}Z"}
+
+
+DEC30 = [order("nd-20261230-day-a-59-open", "sell", 12, 665.811666, "19:38:01"),
+         order("nd-20261230-day-b-59-open", "sell", 12, 665.81, "19:38:02"),
+         order("nd-20261230-day-a-59-close1", "buy", 12, 670.88, "20:55:05"),
+         order("nd-20261230-day-a-59-close2", "buy", 1, 670.45, "20:55:18"),
+         order("nd-20261230-day-b-59-close1", "buy", 11, 670.2, "20:55:36")]
+
+
+def test_dec_30_orders_add_up():
+    orders = {o["client_order_id"]: o for o in DEC30}
+    a, b = (nd.Bot.trade_row(orders, f"nd-20261230-day-{u}-59") for u in "ab")
+    assert (a["qty"], a["exit_price"], a["pnl"]) == (12, 670.88, -60.82)
+    assert (b["qty"], b["pnl"]) == (12, -52.93)     # together the -$113.75 the account lost
+    assert not nd.Bot.open_trades(nd.Bot.__new__(nd.Bot), orders)
+
+
+def test_yesterdays_extra_share_does_not_touch_todays_trades(make):
+    """The Dec 30 orders, moved to the day before: no warning, no stray order, chips bought as usual."""
+    plain, api = make(lambda j: 100 - rally(j)), make(lambda j: 100 - rally(j))
+    run(plain)
+    yesterday = DAYS[29]
+    for o in DEC30:
+        o = {k: v.replace("20261230", f"{yesterday:%Y%m%d}").replace("2026-12-30", str(yesterday)) if isinstance(v, str) else v
+             for k, v in o.items()}
+        api.book.append({**o, "id": str(len(api.book))})
+    run(api)
+    assert ids(api, "")[5:] == ids(plain, "") and "QQQ" not in api.pos and chips(api)
+    text = open(f"{nd.LOG_DIR}/bot-{TODAY}.log").read()
+    assert "WARNING" not in text
+
+
+def test_extra_shares_never_count_for_another_day_or_side():
+    orders = {o["client_order_id"]: dict(o) for o in DEC30}
+    orders["nd-20261230-day-b-59-open"]["side"] = "buy"
+    assert [t["qty"] for t in nd.Bot.open_trades(nd.Bot.__new__(nd.Bot), orders)] == [1]
+
+
+@pytest.mark.parametrize("ready,last", [(True, "13:00"), (None, "13:00"), (False, "14:00")])
+def test_handover_waits_for_the_next_run(make, monkeypatch, ready, last):
+    monkeypatch.setattr(nd.standby, "running", lambda part: ready)
+    api = make()
+    api.clock = nd.at(TODAY, 8, 35)
+    checks = []
+    monkeypatch.setattr(nd.Bot, "check", lambda self, j: checks.append(nd.bar_end(TODAY, j).strftime("%H:%M")))
+    nd.Bot(api, TODAY, SESSIONS).run()
+    assert checks[-1] == last and not chips(api)

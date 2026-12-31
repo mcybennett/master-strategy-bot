@@ -15,7 +15,9 @@ Strategy name: **KARP**. From Dec 28 2026 the SPY options are $3 in the money (w
 
 The switches are repository variables (Settings → Secrets and variables → Actions → Variables).
 
-Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests: `python -m pytest tests_ms tests_nd`.
+**Morning and afternoon runs.** GitHub stops a run after 6 hours, so each bot's day is split in two. The two runs have separate queues: the afternoon run gets its machine about an hour early and waits until the morning run is done (`standby.py`). If the afternoon run is not there yet, the morning Night & Day run carries on for one or two more half-hour checks.
+
+Both use the same secrets (APCA_API_KEY_ID / APCA_API_SECRET_KEY). Logs: `logs/` (Trio) and `logs/nightday/` (Night & Day). Tests: `python -m pytest tests_ms tests_nd tests_wb tests_sb`.
 
 ---
 
