@@ -5,14 +5,16 @@ name: Night & Day v2 bot (paper, shares the account with the SPY Trio bot)
 run-name: Night & Day v2 bot ${{ (github.event.schedule == '35 12 * * 1-5' || github.event.schedule == '35 13 * * 1-5') && 'morning' || 'afternoon' }}
 
 on:
-  schedule:
-    # Weekdays, UTC. GitHub stops a run after 6 hours, so one run hands over to the next one waiting.
-    # Several start times cover summer time, winter time and late starts; spare runs exit at once.
-    - cron: "35 12 * * 1-5"
-    - cron: "35 13 * * 1-5"
-    - cron: "32 16 * * 1-5"
-    - cron: "32 17 * * 1-5"
-    - cron: "32 18 * * 1-5"
+  # Off since Dec 31 2026: the Blend bot (blend.yml) has the account. To switch back, take the "# " off the
+  # lines below and put it on the same lines in blend.yml. Never run both: they would trade the same account.
+  # schedule:
+  #   # Weekdays, UTC. GitHub stops a run after 6 hours, so one run hands over to the next one waiting.
+  #   # Several start times cover summer time, winter time and late starts; spare runs exit at once.
+  #   - cron: "35 12 * * 1-5"
+  #   - cron: "35 13 * * 1-5"
+  #   - cron: "32 16 * * 1-5"
+  #   - cron: "32 17 * * 1-5"
+  #   - cron: "32 18 * * 1-5"
   workflow_dispatch: {}
 
 permissions:
