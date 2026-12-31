@@ -1,4 +1,30 @@
-# One paper account, two bots (from Dec 23 2026)
+# Blend: the bot that trades the paper account (from Dec 31 2026)
+
+`blend_bot.py` + `blend_core.py`, workflow "Blend bot (paper)". Order ids `bl-...`, logs in `logs/blend/`. KARP (below) is switched off.
+
+**Status: promising, not proven.** Every rule was published by others, and the sizes were set on past data only, re-set every six months. But the five ideas were chosen after several rounds of tests on the same years, so only new trading days can prove it.
+
+| Idea | Rule | Most it can use of the balance |
+|---|---|---|
+| Trend | QQQ closed above its 200-day average: hold TQQQ | 0.46x |
+| Dip, 2-day RSI | QQQ or SPY above its 200-day average with 2-day RSI under 5 or 10: hold until it is above its 5-day average | 0.27x |
+| Weak close | QQQ or SPY in the bottom 10% or 20% of the day's range at 12:50 PM PT: hold one night | 0.84x |
+| Turn of the month | QQQ from the month's last 5 trading days through its first 2 to 3 | 0.39x |
+| Day trade | Every half hour, 7:00 AM to 12:30 PM PT: QQQ above its usual range for that time and above VWAP: TQQQ. Below both: SQQQ. Sold when back inside, or at 12:50 PM PT | 0.36x, times up to 4 when QQQ is calm (so at most 0.48x in TQQQ or SQQQ) |
+
+The exact rules and sizes are in `blend_core.py`. All holdings together are scaled down so that a 7% overnight fall in QQQ and SPY costs at most 19% of the balance. A bigger gap would cost more. On early-close days the bot does nothing.
+
+**Backtest** (full-market prices, 2 basis points a trade, margin interest, sizes from earlier data only), $10k on Jul 1 2016 to Dec 30 2026: 32.5% a year, worst drop -36%, worst day -12%, 18 of 21 half-years up. 2022 lost 21% and 2026 made only 5%. Holding QQQ made 19.9% a year with a -35% drop. Without the day trade, which can only be tested from 2016, the rest made 15.5% a year from 2005, with a -53% drop. Most of the profit comes from the leveraged Nasdaq trend.
+
+**Sizes** are for January to June 2027 and are meant to be re-set in July.
+
+**To go back to KARP:** put the `schedule` lines back in `master-bot.yml` and `night-day.yml`, and comment them out in `blend.yml`. Sell the Blend's holdings first: KARP refuses to trade next to other shares.
+
+Tests: `python -m pytest tests_bl`.
+
+---
+
+# Switched off on Dec 31 2026: KARP, two bots on one paper account
 
 Strategy name: **KARP**. From Dec 28 2026 the SPY options are $3 in the money (was $7 to $9), with smaller sizes and two rules that skip trades (Murray, Dec 26 2026). Backtest with corrected option prices, $10k Mar 7 2024 to Dec 24 2026: median ~$481k ($363k–$610k), worst drop ~−41%. The version before it: ~$179k in the same test.
 

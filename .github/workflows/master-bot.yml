@@ -5,13 +5,15 @@ name: Master Strategy bot (paper)
 run-name: Master Strategy bot ${{ (github.event.schedule == '35 12 * * 1-5' || github.event.schedule == '35 13 * * 1-5') && 'morning' || 'afternoon' }}
 
 on:
-  schedule:
-    # Weekdays. Two times each so the bot starts on time in both summer and winter;
-    # an extra run finds its part of the day already done and exits.
-    - cron: "35 12 * * 1-5"   # morning part (7:35 / 8:35 AM ET)
-    - cron: "35 13 * * 1-5"
-    - cron: "32 16 * * 1-5"   # afternoon part (11:32 AM / 12:32 PM ET)
-    - cron: "32 17 * * 1-5"
+  # Off since Dec 31 2026: the Blend bot (blend.yml) has the account. To switch back, take the "# " off the
+  # lines below and put it on the same lines in blend.yml. Never run both: they would trade the same account.
+  # schedule:
+  #   # Weekdays. Two times each so the bot starts on time in both summer and winter;
+  #   # an extra run finds its part of the day already done and exits.
+  #   - cron: "35 12 * * 1-5"   # morning part (7:35 / 8:35 AM ET)
+  #   - cron: "35 13 * * 1-5"
+  #   - cron: "32 16 * * 1-5"   # afternoon part (11:32 AM / 12:32 PM ET)
+  #   - cron: "32 17 * * 1-5"
   workflow_dispatch: {}
 
 permissions:
