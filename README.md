@@ -133,3 +133,9 @@ python master_bot.py --replay 2026-12-18   # replays a past day on historical pr
 If you reset the Webull paper account, run **Webull check** again: the bots stop until you do.
 
 Differences from Alpaca: chips are sold at the market price seconds after the open (no opening-auction order), and Webull's help page says options expiring the same day can't be opened after 3:40 PM ET, which may block the 3:51 PM SPX trade.
+
+## Share swap check (alerts only)
+
+`swap_check.py` reads new SEC filings every weekday morning and sends a Telegram message when a company opens a split-off share swap (its subsidiary's shares for its own). It has no broker keys and never trades. It also messages you if it cannot read the filings.
+
+It needs one more repository secret, `SEC_CONTACT`: an email address, which the SEC asks every automatic reader to give. Test it with **Actions → Share swap check → Run workflow**.
