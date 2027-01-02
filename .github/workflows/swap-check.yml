@@ -1,0 +1,51 @@
+name: Share swap check (alerts only)
+
+# Reads new SEC filings each weekday morning and sends a Telegram message when a split-off share swap opens.
+# It has no broker keys and cannot trade.
+on:
+  schedule:
+    - cron: "47 11 * * 1-5"   # UTC: 3:47 AM Pacific in winter, 4:47 AM in summer, before the market opens
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Also send a test message"
+        type: boolean
+        default: true
+  push:                       # a test message when this file changes on the branch it was built on
+    branches: [claude/project-thread-jax1wk]
+    paths: [.github/workflows/swap-check.yml]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: swap-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Check the filings
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SEC_CONTACT: ${{ secrets.SEC_CONTACT }}
+        run: python swap_check.py ${{ (github.event_name == 'push' || inputs.test) && '--test' || '' }}
+      - name: Save what was checked
+        if: always() && github.ref_name == github.event.repository.default_branch
+        run: |
+          [ -d logs/swap_check ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add logs/swap_check
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Share swap check $(date -u +%F)"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          exit 1
